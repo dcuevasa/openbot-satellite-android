@@ -3,7 +3,7 @@
 > **Status:** Architecture v0.2 (aligned with M0 scaffold; no heavy feature implementation yet)  
 > **Package / App ID:** `ai.openbot.satellite`  
 > **License:** Apache-2.0 ([LICENSE](../LICENSE), [NOTICE](../NOTICE), [REUSE_INVENTORY.md](REUSE_INVENTORY.md))  
-> **Platform Target:** Lean native Android (Kotlin + classic Views / hardware `Canvas`), `minSdk 26` (Android 8.0 Oreo), `compileSdk 37` / `targetSdk 37`, JVM toolchain 17
+> **Platform Target:** Lean native Android (Kotlin `2.2.10` + AGP `9.2.1`, classic Views / hardware `Canvas` on platform `Activity` — zero Compose/WebView/Flutter runtime), `minSdk 26` (Android 8.0 Oreo, `armeabi-v7a` + `arm64-v8a`), `compileSdk 37` / `targetSdk 37`, JVM toolchain 17
 
 ---
 
@@ -83,7 +83,8 @@ Matches the committed 7-module scaffold (see [README.md](../README.md) and [ROAD
 | `:feature:protocol-ha` | Mobile Engineer (`M4`) | ESPHome Native API server (`_esphomelib._tcp.local.`, TCP `6053`, MIT `api.proto` + Noise `NNpsk0`), Wyoming TCP JSONL+PCM adapter (`_wyoming._tcp.local.`), HA WebSocket (`/api/websocket`) for idle widget entities & Assist pipeline | `:core:contracts`, `protobuf-kotlin-lite` (BSD-3-Clause), OkHttp (Apache-2.0), `kotlinx-serialization-json` (Apache-2.0), permissive Noise impl (Apache-2.0/MIT) |
 | `:feature:protocol-openbot` | Mobile Engineer (`M5`) | OpenBot Gateway WebSocket client over Tailscale (25 s ping, exponential backoff, sequence resume, Android Keystore auth), OpenAI-compatible HTTP/SSE adapters, hybrid per-stage locality/fallback router, push announcements & remote control | `:core:contracts`, OkHttp (Apache-2.0), `kotlinx-serialization-json` (Apache-2.0), Android Keystore |
 
-**Dependency rule:** Feature modules depend **only** on `:core:contracts` (never on each other). `:app` is the sole composition root that wires feature implementations together.
+**Dependency rule:** Feature modules depend **only** on `:core:contracts` (never on each other). `:app` is the sole composition root that wires feature implementations together.  
+**Future split seam (M3+):** Keep these 7 modules canonical through M0–M5; if native binary isolation or orchestration grows at M3, `:core:runtime` (pipeline orchestrator / DataStore / event bus) and ABI-split `:feature:voice-sherpa` vs `:feature:voice-microwakeword` can split cleanly under `:core:*` / `:feature:*` without changing `:core:contracts`.
 
 ---
 
@@ -191,6 +192,11 @@ Three-tier deterministic-first routing inside the pipeline coordinator:
 4. **Full Visibility & Control from OpenBot:**  
    Every utterance across all tiers emits a lightweight audit/status event (`corr_id`, `device_id`, `tier`, `transcript`, `outcome`, `latency_ms`) to OpenBot Gateway so **all** requests are inspectable and cancellable from OpenBot.
 
+### 4.3 Single-Owner Audio Capture & Ava Decoupling (`:feature:voice-local`)
+- **Single-owner `AudioRecord` + zero-GC ring buffer:** Older Android audio HALs (API 26–29) reject concurrent `AudioRecord` readers. `VoiceSatelliteService` owns **one** `16 kHz / 16-bit / mono` PCM capture loop writing into a pre-allocated zero-GC ring buffer (~500 ms pre-roll to preserve wake-word boundary audio), fanning frames out sequentially to `WakeWordEngine` → `VadEngine` → `SttProvider`.
+- **AEC & barge-in:** Attach hardware `AcousticEchoCanceler` when reported available, paired with TTS playback ducking, an elevated wake-word threshold during `SPEAKING`/`ANNOUNCING`, and an immediate screen tap-to-barge-in fallback.
+- **Decoupled from HA/Ava internals:** Unlike original `brownard/Ava` (which binds `microWakeWord` tightly to ESPHome satellite state + Jetpack Compose and does not publish standalone Maven artifacts), small attributed Kotlin audio/framing packages are adapted cleanly with `NOTICE` attribution while `VoiceSatelliteService` stays driven strictly by `:core:contracts` (`PipelineRoutingProfile`), treating ESPHome Native API as just one pluggable adapter.
+
 ---
 
 ## 5. Transport & Wire Protocols
@@ -221,7 +227,7 @@ Three-tier deterministic-first routing inside the pipeline coordinator:
 ### 5.2 Standards-Based Pluggable Protocols
 | Protocol | Module | Transport & Wire Format | Security & Discovery Notes |
 |---|---|---|---|
-| **ESPHome Native API** | `:feature:protocol-ha` | Server on TCP `6053`, Protobuf (`api.proto` MIT schema + `protobuf-kotlin-lite`), mDNS `_esphomelib._tcp.local.` | **Noise Protocol (`NNpsk0`)** mandatory using 32-byte base64 `noise_psk` in Android Keystore. Manual IP supported over Tailscale (mDNS does not cross Tailscale without a reflector). |
+| **ESPHome Native API** | `:feature:protocol-ha` | Server on TCP `6053`, `protobuf-kotlin-lite` (BSD-3-Clause, avoiding `protobuf-java` reflection bloat) from MIT `api.proto`, mDNS `_esphomelib._tcp.local.` via `NsdManager` under `WifiManager.MulticastLock` | Interface seams for both plaintext (`0x00` varint framing) and mandatory **Noise `NNpsk0` PSK** (`0x01` encrypted framing, 32-byte base64 `noise_psk` in Android Keystore). Prefer **TCP `VoiceAssistantAudio` chunks over UDP audio first** so routing works across VLANs/Tailscale subnets; manual IP supported over Tailscale. |
 | **Wyoming** | `:feature:protocol-ha` | TCP stream: UTF-8 JSON header line (`\n`) + optional JSON data + binary PCM payload; optional `_wyoming._tcp.local.` | **No built-in TLS or auth.** Restrict strictly to trusted LAN or Tailscale interface. Used for pluggable Whisper/Piper/intent services; note Python `wyoming-satellite` was archived in early 2026 in favor of ESPHome voice protocol. |
 | **HA WebSocket & Assist** | `:feature:protocol-ha` | `ws(s)://<ha>:8123/api/websocket` | Used for live `HA_ENTITY_TILES` / weather / calendar subscriptions and fast Tier-1 Assist calls. Prefer proxying through Gateway so HA long-lived tokens stay server-side; if direct LAN pairing is enabled by user, store token in Android Keystore. |
 | **OpenAI-Compatible HTTP/SSE** | `:feature:protocol-openbot` | HTTPS `/v1/audio/transcriptions`, `/v1/chat/completions` (SSE), `/v1/audio/speech` | Bearer API key in Android Keystore; enables Ollama, llama.cpp, vLLM, LocalAI, or cloud APIs per stage. |
@@ -307,7 +313,7 @@ All dependencies, schemas, and bundled weights must be **Apache-2.0, MIT, BSD-2/
 
 ### 10.1 Milestone Verification & Build Workflow
 - **WSL-first builds:** `bash scripts/build-wsl.sh` inside Ubuntu WSL (`./gradlew test assembleDebug`); `aapt2` checks confirm `minSdkVersion:'26'`.
-- **On-device verification:** Remote ADB tunnel (`ADB_SERVER_SOCKET=tcp:127.0.0.1:15037`) validates reboot/kiosk recovery (`M1`), 0 Hz idle redraws & active frame budgets (`M2`), `microWakeWord` vs `sherpa-onnx` CPU/RAM/false-wake benchmarks (`M3`), HA ESPHome auto-discovery (`M4`), and hybrid HA + OpenBot end-to-end latency & offline degradation (`M5`). Full criteria in [ROADMAP.md](ROADMAP.md).
+- **On-device verification:** Remote ADB tunnel (`ADB_SERVER_SOCKET=tcp:127.0.0.1:15037`) is verified against a **Xiaomi Redmi Note 13 4G** (MIUI/HyperOS, AMOLED, aggressive OEM background management), supplemented by a WSL Android emulator throttled to **1.5–2 GB RAM / API 26** as the low-RAM floor until the user confirms their oldest target phone model. Validates reboot/kiosk recovery (`M1`), 0 Hz idle redraws & active frame budgets (`M2`), `microWakeWord` vs `sherpa-onnx` CPU/RAM/false-wake benchmarks (`M3`), HA ESPHome auto-discovery (`M4`), and hybrid HA + OpenBot end-to-end latency & offline degradation (`M5`). Full criteria in [ROADMAP.md](ROADMAP.md).
 - **Review gates:** QA Engineer and Security Reviewer review before merging protocol/auth/kiosk code (`M1`, `M4`, `M5`); Independent Reviewer assesses release readiness.
 
 ### 10.2 Verified Facts vs. Open Gaps (Checked 2026-12-30)
