@@ -33,16 +33,26 @@ Licensed under **Apache License 2.0** (see [LICENSE](LICENSE) and [NOTICE](NOTIC
 - [docs/ECOSYSTEM_STANDARDS.md](docs/ECOSYSTEM_STANDARDS.md) — Home Assistant discovery standards and honest SmartThings / Google Home / Matter evaluation.
 - [docs/ROADMAP.md](docs/ROADMAP.md) — Milestones `M0`–`M5` and acceptance checks.
 
-## Building & Testing (Ubuntu WSL)
+## Prerequisites & Building
+
+- **JDK 17** (`JAVA_HOME` pointing to a Java 17 installation)
+- **Android SDK** (`ANDROID_HOME` or `local.properties` configured with `compileSdk 37` and `build-tools 37.0.0`)
+
+Run JVM unit tests and assemble the debug APK with the Gradle wrapper:
 
 ```bash
-# Inside WSL at ~/workspace/openbot-satellite-android
-bash scripts/build-wsl.sh
+./gradlew test assembleDebug
 ```
 
-Remote ADB verification against a phone tunneled to the host:
+Or run the verification script (executes unit tests, builds the debug APK, and verifies `minSdkVersion:'29'` with `aapt2`):
 
 ```bash
-ADB_SERVER_SOCKET=tcp:127.0.0.1:15037 adb devices
-ADB_SERVER_SOCKET=tcp:127.0.0.1:15037 adb install -r app/build/outputs/apk/debug/app-debug.apk
+bash scripts/verify-apk.sh
+```
+
+Install on a connected Android 10+ (`API 29+`) device via ADB:
+
+```bash
+adb devices
+adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```

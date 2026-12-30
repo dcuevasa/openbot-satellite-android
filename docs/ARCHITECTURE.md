@@ -3,13 +3,13 @@
 > **Status:** Architecture v1.0 (Finalized product decisions — ready for Milestone 1)  
 > **Package / App ID:** `ai.openbot.satellite`  
 > **License:** Apache-2.0 ([LICENSE](../LICENSE), [NOTICE](../NOTICE), [REUSE_INVENTORY.md](REUSE_INVENTORY.md))  
-> **Platform Target:** Lean native Android (Kotlin `2.2.10` + AGP `9.2.1`, classic Views / hardware `Canvas` on platform `Activity` — zero Compose/WebView/Flutter runtime), **`minSdk 29`** (Android 10, `arm64-v8a` + `armeabi-v7a`; M0 scaffold at `26` to be bumped in M1 sync), `compileSdk 37` / `targetSdk 37`, JVM toolchain 17
+> **Platform Target:** Lean native Android (Kotlin `2.2.10` + AGP `9.2.1`, classic Views / hardware `Canvas` on platform `Activity` — zero Compose/WebView/Flutter runtime), **`minSdk 29`** (Android 10, `arm64-v8a` + `armeabi-v7a`), `compileSdk 37` / `targetSdk 37`, JVM toolchain 17
 
 ---
 
 ## 1. Goals & Architectural Principles
 
-Repurpose older OLED Android phones into dedicated, **always-plugged-in 24/7**, visually sharp home-assistant appliances backed primarily by **OpenBot** (Windows host, WSL-first Docker stack, Tailscale tailnet), with modular **Home Assistant (HA)** discovery ready whenever HA is deployed—without WebView, Flutter, or React Native runtime overhead.
+Repurpose older OLED Android phones into dedicated, **always-plugged-in 24/7**, visually sharp home-assistant appliances backed primarily by an **OpenBot** host over a private LAN or Tailscale tailnet, with modular **Home Assistant (HA)** discovery ready whenever HA is deployed—without WebView, Flutter, or React Native runtime overhead.
 
 Core principles:
 1. **Standalone OpenBot-first, modular HA later:** Out of the box, the phone works as a standalone appliance paired directly to **OpenBot Gateway** over Tailscale (zero Home Assistant prerequisite). Every pipeline stage remains pluggable (`ExecutionLocality.ON_DEVICE` vs `REMOTE_BACKEND`: OpenBot Gateway, OpenAI-compatible HTTP/SSE, Wyoming, ESPHome Native API, HA Assist) with automatic `offlineFallbackToLocal`.
@@ -23,7 +23,7 @@ Core principles:
 
 ## 2. `minSdk` Policy Evaluation (`26` → `29` Finalized)
 
-Policy from product owner (`caves`): stay versatile for older phones, but cut any Android version that blocks desired appliance features or forces degraded fallbacks.
+Target-device policy: stay versatile for older phones, but cut any Android version that blocks core appliance features or forces degraded fallbacks.
 
 | Candidate `minSdk` | What It Guarantees Natively | What It Cuts / Trade-Off | Verdict |
 |---|---|---|---|
@@ -37,7 +37,7 @@ Policy from product owner (`caves`): stay versatile for older phones, but cut an
 - **API 31+:** Hardware `RenderEffect` blur/glow on `TIER_2_HIGH_CRAFT` (Canvas shader fallback on API 29–30).
 - **API 34+:** Visible `TOP` Activity startup sequence before `FOREGROUND_SERVICE_TYPE_MICROPHONE`.
 
-*M1 sync action for Mobile Engineer:* bump `minSdk` from `26` to `29` in Gradle convention/module build files, `README.md`, `ROADMAP.md`, and `aapt2` verification checks (and keep `armeabi-v7a` + `arm64-v8a` splits for older 32-bit Android 10 devices).
+All Android modules enforce `minSdk 29`, preserving `armeabi-v7a` and `arm64-v8a` ABI support for both 32-bit and 64-bit Android 10+ devices.
 
 ---
 
@@ -55,7 +55,7 @@ flowchart LR
     end
 
     subgraph Tailnet["LAN / Tailscale Tailnet (Zero Public Internet Exposure)"]
-        GW["OpenBot Phone Gateway\n(WSL Docker, WSS + TLS 1.3)"]
+        GW["OpenBot Phone Gateway\n(Containerized Service, WSS + TLS 1.3)"]
         OB["OpenBot Host\n(Agents, Routines, Approvals, Audit Log)"]
         LLM["Optional Self-Hosted Speech / LLM\n(Wyoming Whisper/Piper, Ollama)"]
         HA["Home Assistant (Future / Optional)\n(ESPHome Satellite + Assist + Entities)"]
@@ -69,7 +69,7 @@ flowchart LR
     Kiosk --- Voice
     OBProto <-->|"WSS (JSON + Binary PCM)"| GW
     OBProto <-->|"HTTPS / SSE"| LLM
-    GW <-->|"Signed Webhook / Local MCP-HTTP"| OB
+    GW <-->|"Signed Webhook / Local HTTP"| OB
     HAProto <-.->|"TCP 6053 (Protobuf + Noise PSK)"| HA
     HAProto <-.->|"WS /api/websocket"| HA
     HAProto <-.->|"TCP JSONL + PCM"| LLM
@@ -93,15 +93,15 @@ flowchart LR
 
 Matches the committed 7-module scaffold (see [README.md](../README.md) and [ROADMAP.md](ROADMAP.md)), with **M4/M5 execution priority updated for Standalone OpenBot-first** (build `:feature:protocol-openbot` before `:feature:protocol-ha` since HA is not deployed yet):
 
-| Module | Owner / Priority | Responsibility | Planned Dependencies (Apache-2.0 / MIT / BSD-3) |
+| Module | Milestone / Priority | Responsibility | Planned Dependencies (Apache-2.0 / MIT / BSD-3) |
 |---|---|---|---|
-| `:app` | Mobile Engineer (`M0+`) | App shell (`MainActivity`, `KioskHomeLauncherAlias`, `VoiceSatelliteService`, `BootRecoveryReceiver`, `KioskDeviceAdminReceiver`), DI wiring, pipeline coordinator, settings/QR pairing UI | `:core:contracts`, all `:feature:*`, AndroidX DataStore & Lifecycle, Kotlinx Coroutines |
-| `:core:contracts` | Mobile Engineer + Solution Architect (`M0`) | Pure Kotlin (JVM-testable) SPI contracts, routing models, session states, widget slot contracts, and `PerformanceTier` / `VisualTuningConfig` invariants | Pure Kotlin stdlib (+ JUnit tests) |
-| `:feature:kiosk` | Mobile Engineer (`M1`) | `RoleManager` (`ROLE_HOME`) + runtime-toggleable `KioskHomeLauncherAlias`, optional ADB Device Owner LockTask (`setLockTaskFeatures`), Android 14/15-safe `onResume()` FGS startup, `PowerManager` thermal guard + `BatteryManager` AC-loss telemetry, crash/boot recovery, OEM battery checklist | `:core:contracts`, Android `DevicePolicyManager`, `RoleManager`, `PowerManager` |
-| `:feature:ambient-ui` | Mobile Engineer (`M2`) | OLED-first event-driven (0 Hz idle) classic Views / hardware `Canvas` widget grid (`CLOCK`, `WEATHER`, `CALENDAR`, `LAST_ANSWER`, `DEVICE_HEALTH`, plus optional `HA_ENTITY_TILES`), `DisplayCutout` edge-to-edge layout, OLED Lissajous pixel drift + quadrant shift, optional LCD fallback, reactive active animations | `:core:contracts`, Android Canvas / Views |
-| `:feature:voice-local` | Mobile Engineer (`M3`) | Single-owner `AudioRecord` + zero-GC ring buffer (~500 ms pre-roll), `AcousticEchoCanceler` + barge-in, `microWakeWord` v2 (`okay_nabu` + `hey_jarvis` + `vad` via LiteRT INT8), `sherpa-onnx` Silero VAD / optional local STT & TTS / optional open-vocab KWS, Android `TextToSpeech` fallback; split ABIs (`arm64-v8a`, `armeabi-v7a`) | `:core:contracts`, LiteRT (Apache-2.0), `sherpa-onnx` (Apache-2.0), `microWakeWord` v2 models (Apache-2.0) |
-| `:feature:protocol-openbot` | Mobile Engineer (`M4 — Prioritized`) | **Primary out-of-the-box backend:** OpenBot Gateway WebSocket client over Tailscale (TLS 1.3, 25 s ping, exponential backoff, sequence resume, Android Keystore auth), OpenAI-compatible HTTP/SSE adapters, per-stage locality/fallback router, push announcements, standalone widget feeds & remote control | `:core:contracts`, OkHttp (Apache-2.0), `kotlinx-serialization-json` (Apache-2.0), Android Keystore |
-| `:feature:protocol-ha` | Mobile Engineer (`M5 — Modular / Future HA`) | **Optional/disabled by default until HA is deployed:** ESPHome Native API server (`_esphomelib._tcp.local.`, TCP `6053`, MIT `api.proto` + Noise `NNpsk0`), Wyoming TCP JSONL+PCM adapter (`_wyoming._tcp.local.`), HA WebSocket (`/api/websocket`) for live widget entities & Tier-1 Assist fast path | `:core:contracts`, `protobuf-kotlin-lite` (BSD-3-Clause), OkHttp (Apache-2.0), `kotlinx-serialization-json` (Apache-2.0), permissive Noise impl (Apache-2.0/MIT) |
+| `:app` | `M0+` | App shell (`MainActivity`, `KioskHomeLauncherAlias`, `VoiceSatelliteService`, `BootRecoveryReceiver`, `KioskDeviceAdminReceiver`), DI wiring, pipeline coordinator, settings/QR pairing UI | `:core:contracts`, all `:feature:*`, AndroidX DataStore & Lifecycle, Kotlinx Coroutines |
+| `:core:contracts` | `M0` | Pure Kotlin (JVM-testable) SPI contracts, routing models, session states, widget slot contracts, and `PerformanceTier` / `VisualTuningConfig` invariants | Pure Kotlin stdlib (+ JUnit tests) |
+| `:feature:kiosk` | `M1` | `RoleManager` (`ROLE_HOME`) + runtime-toggleable `KioskHomeLauncherAlias`, optional ADB Device Owner LockTask (`setLockTaskFeatures`), Android 14/15-safe `onResume()` FGS startup, `PowerManager` thermal guard + `BatteryManager` AC-loss telemetry, crash/boot recovery, OEM battery checklist | `:core:contracts`, Android `DevicePolicyManager`, `RoleManager`, `PowerManager` |
+| `:feature:ambient-ui` | `M2` | OLED-first event-driven (0 Hz idle) classic Views / hardware `Canvas` widget grid (`CLOCK`, `WEATHER`, `CALENDAR`, `LAST_ANSWER`, `DEVICE_HEALTH`, plus optional `HA_ENTITY_TILES`), `DisplayCutout` edge-to-edge layout, OLED Lissajous pixel drift + quadrant shift, optional LCD fallback, reactive active animations | `:core:contracts`, Android Canvas / Views |
+| `:feature:voice-local` | `M3` | Single-owner `AudioRecord` + zero-GC ring buffer (~500 ms pre-roll), `AcousticEchoCanceler` + barge-in, `microWakeWord` v2 (`okay_nabu` + `hey_jarvis` + `vad` via LiteRT INT8), `sherpa-onnx` Silero VAD / optional local STT & TTS / optional open-vocab KWS, Android `TextToSpeech` fallback; split ABIs (`arm64-v8a`, `armeabi-v7a`) | `:core:contracts`, LiteRT (Apache-2.0), `sherpa-onnx` (Apache-2.0), `microWakeWord` v2 models (Apache-2.0) |
+| `:feature:protocol-openbot` | `M4 (Primary)` | **Primary out-of-the-box backend:** OpenBot Gateway WebSocket client over Tailscale (TLS 1.3, 25 s ping, exponential backoff, sequence resume, Android Keystore auth), OpenAI-compatible HTTP/SSE adapters, per-stage locality/fallback router, push announcements, standalone widget feeds & remote control | `:core:contracts`, OkHttp (Apache-2.0), `kotlinx-serialization-json` (Apache-2.0), Android Keystore |
+| `:feature:protocol-ha` | `M5 (Optional / Modular)` | **Optional/disabled by default until HA is deployed:** ESPHome Native API server (`_esphomelib._tcp.local.`, TCP `6053`, MIT `api.proto` + Noise `NNpsk0`), Wyoming TCP JSONL+PCM adapter (`_wyoming._tcp.local.`), HA WebSocket (`/api/websocket`) for live widget entities & Tier-1 Assist fast path | `:core:contracts`, `protobuf-kotlin-lite` (BSD-3-Clause), OkHttp (Apache-2.0), `kotlinx-serialization-json` (Apache-2.0), permissive Noise impl (Apache-2.0/MIT) |
 
 **Dependency rule:** Feature modules depend **only** on `:core:contracts` (never on each other). `:app` is the sole composition root.  
 **Future split seam (M3+):** Keep these 7 modules canonical through M0–M5; if native binary isolation or orchestration grows at M3, `:core:runtime` and ABI-split `:feature:voice-sherpa` vs `:feature:voice-microwakeword` can split cleanly without changing `:core:contracts`.
@@ -251,8 +251,8 @@ Three-tier deterministic-first routing (standalone OpenBot-first out of the box)
   - Lifecycle: `hello`, `auth.ok`, `ping`/`pong`, `ack` (with `last_seq` for lossless reconnect).
   - Phone → OpenBot: `wake`, `audio.start`, `audio.end`, `transcript`, `intent.result`, `confirmation.reply`, `device.telemetry` (including thermal status & AC-power loss alerts), `error`.
   - OpenBot → Phone: `response.ack`, `response.text`, `response.audio.start|end`, `announce` (one-way TTS + banner), `ask` (TTS prompt + open mic for spoken reply), `cancel`, `widget.push`, `config.patch`, `display.mode`.
-- **WSL Gateway ↔ OpenBot Host Integration Note:**  
-  OpenBot supports signed-HTTP webhook routines (`openbot.create_webhook_routine`) for inbound triggers from the Gateway. For outbound push (OpenBot → phone `announce` / `ask` / `widget.push`) and request inspection, the WSL Gateway exposes a localhost-only REST/MCP endpoint (`127.0.0.1`) callable by OpenBot agents. *(Exact OpenBot-side outbound wiring will be verified against the host's live OpenBot runtime before M4 Gateway implementation.)*
+- **Gateway ↔ OpenBot Host Integration:**  
+  The Phone Gateway bridges satellite WebSocket sessions to the OpenBot host using signed HTTP webhooks for inbound triggers and a loopback-only HTTP control API (`127.0.0.1`) for outbound push (`announce`, `ask`, `widget.push`) and request inspection.
 
 ### 6.2 Standards-Based Pluggable Protocols
 | Protocol | Module | Status | Transport & Wire Format | Security & Discovery Notes |
@@ -326,7 +326,7 @@ Independent user overrides: `panelType` (`OLED`/`LCD`), `activeAnimationFps`, `p
 ## 10. Security, Privacy & License Hygiene
 
 ### 10.1 Security & Privacy Controls
-- **Network isolation:** Tailscale ACLs restrict `tag:voice-node` phones to reach only the WSL Phone Gateway port (and HA if directly paired later). Zero public internet endpoints; `android:allowBackup="false"` prevents adb/cloud backup leakage; native platform **TLS 1.3** (`minSdk 29+`).
+- **Network isolation:** Tailscale ACLs (or LAN firewall rules) restrict `tag:voice-node` phones to reach only the Phone Gateway port (and HA if directly paired later). Zero public internet endpoints; `android:allowBackup="false"` prevents adb/cloud backup leakage; native platform **TLS 1.3** (`minSdk 29+`).
 - **Keystore-only secrets:** Gateway device bearer token (provisioned via one-time QR code), OpenAI API keys, and future ESPHome `noise_psk` / optional direct HA token live solely in **Android Keystore**-backed encrypted storage. Per-device tokens are individually revocable from OpenBot/Gateway.
 - **Action safety & spoken redaction (Default-Safe Policy):** Irreversible or external OpenBot actions (sending emails/messages, payments, destructive host commands) are **blocked from unconfirmed voice execution by default** and require explicit spoken confirmation bound to `corr_id` plus OpenBot's user-approval gate. Spoken replies redact secrets/tokens and summarize sensitive content unless explicitly opened on screen.
 - **Microphone & audio discipline:** Hardware/software mute halts `AudioRecord` at the OS level and displays a persistent visual mute indicator. Audio buffers exist only in RAM and are discarded immediately after wake/STT; debug capture is disabled by default; `AudioAttributes.ALLOW_CAPTURE_BY_NONE` (`minSdk 29+`) protects TTS playback privacy.
@@ -341,9 +341,9 @@ All dependencies, schemas, and bundled weights must be **Apache-2.0, MIT, BSD-2/
 ## 11. Verification Strategy, Finalized Decisions & Engineering Gaps
 
 ### 11.1 Milestone Verification & Build Workflow
-- **WSL-first builds:** `bash scripts/build-wsl.sh` inside Ubuntu WSL (`./gradlew test assembleDebug`); `aapt2` checks confirm `minSdkVersion:'29'` after M1 sync.
-- **On-device verification:** Remote ADB tunnel (`ADB_SERVER_SOCKET=tcp:127.0.0.1:15037`) is verified against a **Xiaomi Redmi Note 13 4G** (MIUI/HyperOS, AMOLED, aggressive OEM background management), supplemented by a WSL Android emulator throttled to **2 GB RAM / API 29** as the low-RAM floor. Validates reboot/kiosk recovery + thermal listener (`M1`), 0 Hz idle redraws & OLED burn-in shift (`M2`), `microWakeWord` v2 (`okay_nabu` & `hey_jarvis` + `vad`) CPU/RAM/false-wake benchmarks (`M3`), OpenBot Gateway WSS end-to-end voice + push announce + offline degradation (`M4`), and modular HA ESPHome/Wyoming discovery when HA is ready (`M5`).
-- **Review gates:** QA Engineer and Security Reviewer review before merging kiosk/auth/protocol code (`M1`, `M4`, `M5`); Independent Reviewer assesses release readiness.
+- **Local & CI builds:** `./gradlew test assembleDebug` or `bash scripts/verify-apk.sh` (runs unit tests, builds the debug APK, and verifies `minSdkVersion:'29'` with `aapt2`).
+- **Device & emulator matrix:** Verified on physical OLED Android devices (including OEM builds with aggressive background management such as MIUI/HyperOS and One UI) alongside a **2 GB RAM / API 29** Android emulator representing the low-RAM hardware floor. Validates reboot/kiosk recovery + thermal listener (`M1`), 0 Hz idle redraws & OLED burn-in shift (`M2`), `microWakeWord` v2 (`okay_nabu` & `hey_jarvis` + `vad`) CPU/RAM/false-wake benchmarks (`M3`), OpenBot Gateway WSS end-to-end voice + push announce + offline degradation (`M4`), and modular HA ESPHome/Wyoming discovery when HA is enabled (`M5`).
+- **Quality & security verification:** Kiosk lockdown, authentication, Keystore storage, and network protocol adapters undergo dedicated QA and security verification before release.
 
 ### 11.2 Finalized Product Decisions (2026-12-30)
 | Decision Area | Finalized Choice |
@@ -356,7 +356,7 @@ All dependencies, schemas, and bundled weights must be **Apache-2.0, MIT, BSD-2/
 | **Repository** | Private GitHub repo `https://github.com/dcuevasa/openbot-satellite-android`, Apache-2.0, codename `OpenBot Orbit`. |
 
 ### 11.3 Remaining Engineering Checks (Non-Blocking for M1)
-- **M1 device onboarding choice:** Start testing on the live Redmi Note 13 4G in non-Device-Owner `ROLE_HOME` mode unless/until a dedicated factory-reset mount phone is designated for Device Owner LockTask provisioning.
-- **M3 benchmark (via remote ADB):** Measure real-device CPU, RAM, thermal drift, and false-accept rate of `microWakeWord` v2 (`okay_nabu` vs `hey_jarvis` + `vad`) and optional local `sherpa-onnx` STT/TTS.
-- **M4 host wiring check:** Verify the exact outbound push interface from the OpenBot host runtime to the WSL Phone Gateway before implementing Gateway server-side push.
-- **M5 HA prep:** Select the specific Apache-2.0/MIT Kotlin/JVM Noise `NNpsk0` library before implementing ESPHome encrypted framing.
+- **M1 device onboarding modes:** Validate non-Device-Owner `ROLE_HOME` soft-kiosk operation on everyday phones alongside full ADB Device Owner `LockTask` provisioning on factory-reset dedicated mounts.
+- **M3 on-device benchmarks:** Measure real-device CPU, RAM, thermal drift, and false-accept rate of `microWakeWord` v2 (`okay_nabu` vs `hey_jarvis` + `vad`) and optional local `sherpa-onnx` STT/TTS.
+- **M4 gateway push contract:** Finalize the outbound push API schema between the OpenBot host service and the Phone Gateway before M4 server implementation.
+- **M5 HA encryption prep:** Select the specific Apache-2.0/MIT Kotlin/JVM Noise `NNpsk0` library before implementing ESPHome encrypted framing.

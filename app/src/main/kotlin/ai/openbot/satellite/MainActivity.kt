@@ -19,6 +19,7 @@ import ai.openbot.satellite.feature.kiosk.VoiceServiceStartTrigger
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.KeyguardManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -65,6 +66,7 @@ class MainActivity : Activity() {
     private lateinit var statusView: TextView
     private lateinit var telemetryView: TextView
     private lateinit var onboardingContainer: LinearLayout
+    private lateinit var grantMicButton: Button
 
     private val tapDetector = TapSequenceDetector(requiredTaps = 5, windowMs = 2_500L)
     private val adminPinGuard = AdminPinGuard(maxFailedAttempts = 5, cooldownMs = 30_000L)
@@ -175,7 +177,10 @@ class MainActivity : Activity() {
 
         val params = window.attributes
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            window.setDecorFitsSystemWindows(false)
+            if (Build.VERSION.SDK_INT < 35) {
+                @Suppress("DEPRECATION")
+                window.setDecorFitsSystemWindows(false)
+            }
             params.layoutInDisplayCutoutMode =
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
         } else {
@@ -227,10 +232,15 @@ class MainActivity : Activity() {
             setPadding(0, dp(12), 0, 0)
         }
 
+        grantMicButton = buildActionButton("Grant Microphone Permission") {
+            requestMicrophonePermissionExplicitly()
+        }
+
         onboardingContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(0, dp(24), 0, 0)
+            addView(grantMicButton)
             addView(buildActionButton("Request Home Launcher Role") { requestHomeRole() })
             addView(buildActionButton("Arm 24/7 Kiosk") { armKiosk() })
             addView(buildActionButton("Battery Optimization") { requestIgnoreBatteryOptimizations() })
@@ -370,25 +380,20 @@ class MainActivity : Activity() {
                 "Tier: ${decision.baseTier.name} -> ${decision.effectiveTier.name} • $alertsText"
         } ?: "Power & thermal monitor initializing…"
 
+        val hasMic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        grantMicButton.visibility = if (hasMic) View.GONE else View.VISIBLE
         onboardingContainer.visibility =
-            if (!status.isKioskArmed || status.isMaintenancePaused) View.VISIBLE else View.GONE
+            if (!status.isKioskArmed || status.isMaintenancePaused || !hasMic) View.VISIBLE else View.GONE
     }
 
     private fun ensurePermissionsAndStartVoiceService(trigger: VoiceServiceStartTrigger) {
         val hasMic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
-        if (!hasMic && !permissionsRequestedThisSession) {
+        val isKeyguardLocked = getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
+        if (!hasMic && !isKeyguardLocked && !permissionsRequestedThisSession) {
             permissionsRequestedThisSession = true
-            val missing = buildList {
-                add(Manifest.permission.RECORD_AUDIO)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                    checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
-                    PackageManager.PERMISSION_GRANTED
-                ) {
-                    add(Manifest.permission.POST_NOTIFICATIONS)
-                }
-            }
-            requestPermissions(missing.toTypedArray(), REQUEST_CODE_PERMISSIONS)
+            requestRequiredPermissions()
             return
         }
 
@@ -405,6 +410,43 @@ class MainActivity : Activity() {
                 startForegroundService(Intent(this, VoiceSatelliteService::class.java))
             }
             window.decorView.post { renderStaticStatus() }
+        }
+    }
+
+    private fun requestMicrophonePermissionExplicitly() {
+        val keyguardManager = getSystemService(KeyguardManager::class.java)
+        if (keyguardManager?.isKeyguardLocked == true) {
+            keyguardManager.requestDismissKeyguard(
+                this,
+                object : KeyguardManager.KeyguardDismissCallback() {
+                    override fun onDismissSucceeded() {
+                        permissionsRequestedThisSession = true
+                        requestRequiredPermissions()
+                    }
+                }
+            )
+        } else {
+            permissionsRequestedThisSession = true
+            requestRequiredPermissions()
+        }
+    }
+
+    private fun requestRequiredPermissions() {
+        val missing = buildList {
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                add(Manifest.permission.RECORD_AUDIO)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        if (missing.isNotEmpty()) {
+            requestPermissions(missing.toTypedArray(), REQUEST_CODE_PERMISSIONS)
         }
     }
 
