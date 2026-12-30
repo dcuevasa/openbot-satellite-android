@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">OpenBot Orbit</string>
+    <string name="device_admin_description">Enables optional LockTask kiosk mode and 24/7 power-loss recovery on dedicated home assistant phones.</string>
+    <string name="notification_channel_name">Voice Satellite</string>
+    <string name="notification_title">OpenBot Orbit active</string>
+    <string name="notification_text">Local satellite scaffold ready (M0).</string>
+</resources>

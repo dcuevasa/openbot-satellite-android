@@ -1,0 +1,21 @@
+openbot-satellite-android (OpenBot Orbit)
+Copyright 2026 dcuevasa and contributors
+
+Licensed under the Apache License, Version 2.0.
+
+This repository is designed to depend on or adapt ONLY permissively licensed
+third-party software (Apache-2.0, MIT, BSD-3-Clause). Attribution entries
+below are reserved and must be updated whenever upstream code or model weights
+are added or vendored (see docs/REUSE_INVENTORY.md):
+
+Planned / Pending Integrations:
+- k2-fsa/sherpa-onnx (Apache-2.0) — keyword spotting, VAD, optional local STT/TTS
+- kahrendt/microWakeWord & esphome/micro-wake-word-models (Apache-2.0)
+- Google AI Edge LiteRT / TensorFlow Lite (Apache-2.0)
+- brownard/Ava (Apache-2.0 upstream ONLY; exclude knoop7/Ava-Pro CC BY-NC-ND 4.0)
+- home-assistant/android :microwakeword module reference (Apache-2.0)
+- esphome/esphome api.proto schema ONLY (MIT; exclude GPL-3.0 C++ firmware)
+- OHF-Voice/wyoming protocol specification (MIT)
+- Nailik/rhasspy_mobile audio/FGS state machine reference (MIT)
+- OkHttp, Kotlinx Serialization, Kotlinx Coroutines (Apache-2.0)
+- Protocol Buffers protobuf-kotlin-lite (BSD-3-Clause)
