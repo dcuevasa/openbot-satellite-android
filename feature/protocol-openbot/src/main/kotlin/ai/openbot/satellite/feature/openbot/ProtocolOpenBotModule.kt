@@ -3,8 +3,8 @@ package ai.openbot.satellite.feature.openbot
 import ai.openbot.satellite.core.contracts.BackendProtocol
 
 /**
- * Transport contract for OpenBot Gateway (Tailscale WebSocket) and OpenAI-compatible
- * REST/SSE backend delegation. Concrete OkHttp adapters land in Milestone M5.
+ * Primary standalone transport contract for OpenBot Gateway (Tailscale WebSocket, TLS 1.3)
+ * and OpenAI-compatible REST/SSE backend delegation. Concrete OkHttp adapters land in Milestone M4.
  */
 data class GatewayConnectionConfig(
     val endpointUrl: String,

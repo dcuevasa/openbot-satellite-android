@@ -1,22 +1,39 @@
 package ai.openbot.satellite.feature.kiosk
 
 /**
- * Defines dedicated 24/7 phone takeover capabilities:
- * - Default Home Launcher alias toggle (`CATEGORY_HOME`)
- * - Device Owner LockTask enrollment (`dpm set-device-owner`)
- * - Boot & power-loss recovery orchestration
- * - OEM battery/autostart checklist status
- *
- * Concrete Android runtime implementation lands in Milestone M1.
+ * Runtime mode representing how strongly the 24/7 appliance surface is pinned.
+ */
+enum class LockTaskModeState {
+    NONE,
+    DEVICE_OWNER_LOCK_TASK,
+    PERMITTED_LOCK_TASK,
+    SCREEN_PINNED,
+    FALLBACK_SOFT_KIOSK,
+    MAINTENANCE_PAUSED
+}
+
+/**
+ * Snapshot of kiosk takeover, permissions, and safety escape-hatch state.
  */
 data class KioskStatus(
-    val isHomeLauncherEnabled: Boolean,
+    val isHomeLauncherAliasEnabled: Boolean,
+    val isHomeRoleHeld: Boolean,
+    val isDeviceAdminActive: Boolean,
     val isDeviceOwner: Boolean,
+    val lockTaskState: LockTaskModeState,
     val isBatteryOptimizationIgnored: Boolean,
-    val isWakeLockActive: Boolean
+    val isKeepScreenOnActive: Boolean,
+    val isKioskArmed: Boolean,
+    val isMaintenancePaused: Boolean,
+    val isAdminPinConfigured: Boolean
 )
 
+/**
+ * Platform-independent contract for controlling dedicated 24/7 appliance mode.
+ */
 interface KioskModeController {
-    fun currentStatus(): KioskStatus
+    fun currentStatus(isKeepScreenOnActive: Boolean = true): KioskStatus
     fun setHomeLauncherEnabled(enabled: Boolean)
+    fun setKioskArmed(armed: Boolean)
+    fun setMaintenancePaused(paused: Boolean)
 }

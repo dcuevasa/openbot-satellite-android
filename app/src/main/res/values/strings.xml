@@ -4,5 +4,8 @@
     <string name="device_admin_description">Enables optional LockTask kiosk mode and 24/7 power-loss recovery on dedicated home assistant phones.</string>
     <string name="notification_channel_name">Voice Satellite</string>
     <string name="notification_title">OpenBot Orbit active</string>
-    <string name="notification_text">Local satellite scaffold ready (M0).</string>
+    <string name="notification_text">24/7 voice satellite ready (microphone standby)</string>
+    <string name="recovery_channel_name">Power-Loss Recovery</string>
+    <string name="recovery_notification_title">Resume OpenBot Orbit</string>
+    <string name="recovery_notification_text">Device restarted. Tap to reopen the satellite and resume voice standby.</string>
 </resources>

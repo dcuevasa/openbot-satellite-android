@@ -8,7 +8,7 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        minSdk = 26
+        minSdk = 29
     }
 
     compileOptions {
@@ -23,4 +23,5 @@ kotlin {
 
 dependencies {
     api(project(":core:contracts"))
+    testImplementation("junit:junit:4.13.2")
 }

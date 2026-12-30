@@ -13,7 +13,7 @@ Checked: 2026-12-30.
 | `kahrendt/microWakeWord` & `esphome/micro-wake-word-models` | Apache-2.0 | M3 | Pre-trained wake-word `.tflite` + `.json` manifests (Open Home Foundation). |
 | `com.squareup.okhttp3:okhttp` | Apache-2.0 | M4–M5 | WebSocket client (OpenBot Gateway, HA `/api/websocket`) and HTTP/SSE (OpenAI-compatible APIs). |
 | `org.jetbrains.kotlinx:kotlinx-serialization-json` | Apache-2.0 | M4–M5 | Lightweight reflection-free JSON parsing for Wyoming headers, HA WebSocket, and widget config (R8-friendly). |
-| `com.google.protobuf:protobuf-kotlin-lite` | BSD-3-Clause | M4 | Lite protobuf codegen for ESPHome Native API messages (`api.proto`). |
+| `com.google.protobuf:protobuf-kotlin-lite` | BSD-3-Clause | M5 | Lite protobuf codegen for optional ESPHome Native API messages (`api.proto`). |
 | `org.jetbrains.kotlinx:kotlinx-coroutines-android` | Apache-2.0 | M1+ | Structured concurrency for audio ring buffers, network reconnect loops, and state flows. |
 | AndroidX `datastore-preferences` / `lifecycle` | Apache-2.0 | M1–M2 | Atomic settings/widget-layout persistence and lifecycle-safe state collection. |
 
@@ -21,7 +21,7 @@ Checked: 2026-12-30.
 
 | Upstream Project | License | What We Reuse | What We Do NOT Copy |
 |---|---|---|---|
-| **`brownard/Ava`** *(original upstream ONLY)* | Apache-2.0 | Kotlin + TFLite `microWakeWord` audio streaming / ring-buffer patterns and ESPHome Native API Kotlin framing (`minSdk 26`). | Do **not** pull any commits or code from `knoop7/Ava-Pro` (see exclusions). |
+| **`brownard/Ava`** *(original upstream ONLY)* | Apache-2.0 | Kotlin + TFLite `microWakeWord` audio streaming / ring-buffer patterns and ESPHome Native API Kotlin framing (`minSdk 29` host). | Do **not** pull any commits or code from `knoop7/Ava-Pro` (see exclusions). |
 | **`home-assistant/android`** (`:microwakeword`) | Apache-2.0 | Reference for Android audio capture pipeline and `microWakeWord` v2026.2.3+ integration. | Do **not** fork the monolith (Lovelace WebView, 100+ sensors, Wear/Auto coupling). |
 | **`esphome/esphome`** (`components/api/api.proto`) | **MIT** (schema/Python) | `api.proto` schema definition for Home Assistant voice satellite discovery & message framing. | **Strictly exclude** all ESPHome C++/`.h` firmware code (GPL-3.0). |
 | **`OHF-Voice/wyoming`** | MIT | JSONL + raw PCM wire protocol specification and Zeroconf service conventions (`_wyoming._tcp.local.`). | Archived Python `wyoming-satellite` runtime (replaced by ESPHome protocol in HA ecosystem). |

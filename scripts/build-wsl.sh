@@ -30,6 +30,12 @@ fi
 APK_PATH="$REPO_ROOT/app/build/outputs/apk/debug/app-debug.apk"
 if [ -f "$APK_PATH" ]; then
   echo "=== APK BADGING ==="
-  "$ANDROID_HOME/build-tools/37.0.0/aapt2" dump badging "$APK_PATH" | grep -E "^package:|sdkVersion:|targetSdkVersion:|application-label:" || true
+  BADGING="$("$ANDROID_HOME/build-tools/37.0.0/aapt2" dump badging "$APK_PATH")"
+  echo "$BADGING" | grep -E "^package:|^(minSdkVersion|sdkVersion):|^targetSdkVersion:|^application-label:" || true
+  if ! echo "$BADGING" | grep -qE "^(minSdkVersion|sdkVersion):'29'$"; then
+    echo "ERROR: Expected minSdkVersion:'29' (or sdkVersion:'29') in APK badging!" >&2
+    exit 1
+  fi
+  echo "Verified APK minSdkVersion: 29"
   ls -lh "$APK_PATH"
 fi

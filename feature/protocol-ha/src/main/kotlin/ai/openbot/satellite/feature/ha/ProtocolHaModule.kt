@@ -1,12 +1,12 @@
 package ai.openbot.satellite.feature.ha
 
 /**
- * Home Assistant and local voice protocol adapters:
+ * Optional, modular Home Assistant and local voice protocol adapters (disabled by default until HA is deployed):
  * - ESPHome Native API (`_esphomelib._tcp.local.`, TCP 6053) using MIT `api.proto` schema
  * - Wyoming (`_wyoming._tcp.local.`) JSONL + raw PCM client/satellite adapter
  * - HA WebSocket API (`/api/websocket`) for idle widget entity subscriptions & Assist pipeline
  *
- * Concrete network adapters land in Milestone M4.
+ * Concrete network adapters land in Milestone M5.
  */
 enum class HaDiscoveryServiceType(val mdnsService: String, val defaultPort: Int) {
     ESPHOME_NATIVE("_esphomelib._tcp.", 6053),

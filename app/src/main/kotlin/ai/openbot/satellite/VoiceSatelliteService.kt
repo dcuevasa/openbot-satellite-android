@@ -1,21 +1,31 @@
 package ai.openbot.satellite
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 
+enum class ServiceRuntimeState {
+    STOPPED,
+    RUNNING_FOREGROUND,
+    DEFERRED_NO_MIC_PERMISSION,
+    DEFERRED_FOREGROUND_RESTRICTED
+}
+
 /**
- * M0 foreground microphone service stub.
+ * Android 10–15 safe foreground microphone service.
  *
  * NOTE: On Android 14–15 (API 34–35), microphone foreground services must be
  * started from a visible foreground UI state (e.g. MainActivity.onResume after
  * Default Home Launcher / Device Owner boot recovery), never directly inside
- * BOOT_COMPLETED.
+ * BOOT_COMPLETED. `ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE` is passed
+ * starting on API 30 (`Build.VERSION_CODES.R`).
  */
 class VoiceSatelliteService : Service() {
 
@@ -25,50 +35,75 @@ class VoiceSatelliteService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val notification = buildNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        if (intent?.action == ACTION_STOP_SATELLITE) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            runtimeState = ServiceRuntimeState.STOPPED
+            return START_NOT_STICKY
         }
-        return START_STICKY
+
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            runtimeState = ServiceRuntimeState.DEFERRED_NO_MIC_PERMISSION
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        val notification = buildNotification()
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            runtimeState = ServiceRuntimeState.RUNNING_FOREGROUND
+            START_STICKY
+        } catch (_: RuntimeException) {
+            runtimeState = ServiceRuntimeState.DEFERRED_FOREGROUND_RESTRICTED
+            stopSelf()
+            START_NOT_STICKY
+        }
+    }
+
+    override fun onDestroy() {
+        if (runtimeState == ServiceRuntimeState.RUNNING_FOREGROUND) {
+            runtimeState = ServiceRuntimeState.STOPPED
+        }
+        super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun ensureChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                getString(R.string.notification_channel_name),
-                NotificationManager.IMPORTANCE_LOW
-            )
-            val manager = getSystemService(NotificationManager::class.java)
-            manager.createNotificationChannel(channel)
-        }
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            getString(R.string.notification_channel_name),
+            NotificationManager.IMPORTANCE_LOW
+        )
+        val manager = getSystemService(NotificationManager::class.java)
+        manager?.createNotificationChannel(channel)
     }
 
-    private fun buildNotification(): Notification {
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(this, CHANNEL_ID)
-        } else {
-            @Suppress("DEPRECATION")
-            Notification.Builder(this)
-        }
-        return builder
+    private fun buildNotification(): Notification =
+        Notification.Builder(this, CHANNEL_ID)
             .setContentTitle(getString(R.string.notification_title))
             .setContentText(getString(R.string.notification_text))
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true)
             .build()
-    }
 
     companion object {
+        const val ACTION_STOP_SATELLITE = "ai.openbot.satellite.action.STOP_SATELLITE"
         private const val CHANNEL_ID = "openbot_satellite_voice"
         private const val NOTIFICATION_ID = 1001
+
+        @Volatile
+        var runtimeState: ServiceRuntimeState = ServiceRuntimeState.STOPPED
+            private set
+
+        fun isRunning(): Boolean = runtimeState == ServiceRuntimeState.RUNNING_FOREGROUND
     }
 }

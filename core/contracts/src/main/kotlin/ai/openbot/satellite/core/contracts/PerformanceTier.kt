@@ -41,7 +41,7 @@ data class VisualTuningConfig(
     companion object {
         fun forTier(
             tier: PerformanceTier,
-            panelType: DisplayPanelType
+            panelType: DisplayPanelType = DisplayPanelType.OLED
         ): VisualTuningConfig {
             val isOled = panelType == DisplayPanelType.OLED
             return when (tier) {

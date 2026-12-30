@@ -47,9 +47,48 @@ data class StageBackendConfig(
     }
 }
 
+enum class BundledWakeWord(
+    val modelId: String,
+    val displayPhrase: String,
+    val manifestAssetPath: String
+) {
+    OKAY_NABU("okay_nabu", "Okay Nabu", "microwakeword/v2/okay_nabu.json"),
+    HEY_JARVIS("hey_jarvis", "Hey Jarvis", "microwakeword/v2/hey_jarvis.json")
+}
+
+object WakeWordPolicy {
+    val DEFAULT_WAKE_WORD: BundledWakeWord = BundledWakeWord.OKAY_NABU
+    val GOOGLE_HOME_SAFE_ALTERNATIVE: BundledWakeWord = BundledWakeWord.HEY_JARVIS
+    const val SPEECH_GATE_VAD_MODEL_ID: String = "microwakeword_v2_vad"
+    const val SPEECH_GATE_VAD_ASSET_PATH: String = "microwakeword/v2/vad.json"
+
+    private val FORBIDDEN_MAINSTREAM_TRIGGERS: Set<String> = setOf(
+        "alexa",
+        "echo",
+        "hey google",
+        "okay google",
+        "ok google",
+        "hey siri",
+        "siri"
+    )
+
+    fun isAllowedBundledTrigger(phrase: String): Boolean {
+        val normalized = phrase.trim().lowercase().replace(Regex("\\s+"), " ")
+        return normalized.isNotEmpty() && normalized !in FORBIDDEN_MAINSTREAM_TRIGGERS
+    }
+}
+
 data class PipelineRoutingProfile(
-    val wakeWord: StageBackendConfig = StageBackendConfig(ExecutionLocality.ON_DEVICE, BackendProtocol.ON_DEVICE),
-    val vad: StageBackendConfig = StageBackendConfig(ExecutionLocality.ON_DEVICE, BackendProtocol.ON_DEVICE),
+    val wakeWord: StageBackendConfig = StageBackendConfig(
+        locality = ExecutionLocality.ON_DEVICE,
+        protocol = BackendProtocol.ON_DEVICE,
+        modelOrVoiceId = WakeWordPolicy.DEFAULT_WAKE_WORD.modelId
+    ),
+    val vad: StageBackendConfig = StageBackendConfig(
+        locality = ExecutionLocality.ON_DEVICE,
+        protocol = BackendProtocol.ON_DEVICE,
+        modelOrVoiceId = WakeWordPolicy.SPEECH_GATE_VAD_MODEL_ID
+    ),
     val stt: StageBackendConfig = StageBackendConfig(ExecutionLocality.ON_DEVICE, BackendProtocol.ON_DEVICE),
     val agent: StageBackendConfig = StageBackendConfig(
         locality = ExecutionLocality.REMOTE_BACKEND,

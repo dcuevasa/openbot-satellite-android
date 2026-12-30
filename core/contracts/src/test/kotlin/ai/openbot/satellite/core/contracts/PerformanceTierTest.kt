@@ -76,4 +76,33 @@ class PerformanceTierTest {
         )
         assertEquals(AmbientWidgetKind.CLOCK, slot.kind)
     }
+
+    @Test
+    fun visualTuningDefaultsToOledTrueBlack() {
+        val cfg = VisualTuningConfig.forTier(PerformanceTier.TIER_1_BALANCED)
+        assertEquals(DisplayPanelType.OLED, cfg.panelType)
+        assertTrue(cfg.trueBlackBackground)
+    }
+
+    @Test
+    fun pipelineRoutingDefaultsToOkayNabuVadAndOpenBotGateway() {
+        val profile = PipelineRoutingProfile()
+        assertEquals(BundledWakeWord.OKAY_NABU.modelId, profile.wakeWord.modelOrVoiceId)
+        assertEquals(WakeWordPolicy.SPEECH_GATE_VAD_MODEL_ID, profile.vad.modelOrVoiceId)
+        assertEquals(BackendProtocol.OPENBOT_GATEWAY, profile.agent.protocol)
+        assertEquals(BundledWakeWord.HEY_JARVIS, WakeWordPolicy.GOOGLE_HOME_SAFE_ALTERNATIVE)
+    }
+
+    @Test
+    fun wakeWordPolicyAcceptsBundledAndRejectsMainstreamTriggers() {
+        assertTrue(WakeWordPolicy.isAllowedBundledTrigger("Okay Nabu"))
+        assertTrue(WakeWordPolicy.isAllowedBundledTrigger("Hey Jarvis"))
+        assertFalse(WakeWordPolicy.isAllowedBundledTrigger("Alexa"))
+        assertFalse(WakeWordPolicy.isAllowedBundledTrigger("Echo"))
+        assertFalse(WakeWordPolicy.isAllowedBundledTrigger("Hey Google"))
+        assertFalse(WakeWordPolicy.isAllowedBundledTrigger("Okay Google"))
+        assertFalse(WakeWordPolicy.isAllowedBundledTrigger("OK   Google"))
+        assertFalse(WakeWordPolicy.isAllowedBundledTrigger("Hey Siri"))
+        assertFalse(WakeWordPolicy.isAllowedBundledTrigger("   "))
+    }
 }

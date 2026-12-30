@@ -10,7 +10,7 @@ android {
 
     defaultConfig {
         applicationId = "ai.openbot.satellite"
-        minSdk = 26
+        minSdk = 29
         targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"
@@ -43,4 +43,5 @@ dependencies {
     implementation(project(":feature:voice-local"))
     implementation(project(":feature:protocol-ha"))
     implementation(project(":feature:protocol-openbot"))
+    testImplementation("junit:junit:4.13.2")
 }
