@@ -308,7 +308,7 @@ When `panelType == DisplayPanelType.OLED`:
 - **Open Extension Architecture (`CustomizationContracts` + `AmbientWidgetRegistry`):**
   - `:core:contracts` defines `SettingControlDescriptor` (`ToggleControl`, `SingleSelectControl` with `CHIPS`/`CARDS`/`SWATCHES`, `MultiSelectControl`, `IntStepperControl`, `TextControl` with quick presets + custom input, `InfoBannerControl`, `ActionControl`), conditional `SettingVisibilityRule`, and `CustomizationSectionProvider`.
   - `:feature:ambient-ui` defines `AmbientWidgetRegistry` holding pluggable `AmbientWidgetBlueprint` entries (each specifying supported column spans `1c..4c`, multi-instance policy, default `configJson`, and declarative per-instance settings schema).
-  - The drawer renders tabs inside a horizontally scrollable bar: **`Deck`** builder + sorted **`CustomizationSectionProvider`** tabs (`Appearance`, `Performance`, plus host-injected `Hub & Voice` and future M3/M4/M5 module tabs) without requiring edits to drawer UI code.
+  - The drawer renders tabs inside a horizontally scrollable bar: **`Deck`** builder + sorted **`CustomizationSectionProvider`** tabs (`Appearance`, `Sound`, `Performance`, plus host-injected `Hub & Voice` and future M3/M4/M5 module tabs) without requiring edits to drawer UI code.
 
 ### 7.2 Built-In Tabs & Controls
 
@@ -324,12 +324,19 @@ When `panelType == DisplayPanelType.OLED`:
    - **Night Dimming:** `Auto` | `Always Dim` | `Off`, plus conditional `Warm Amber Night Numerals` toggle.
    - **Top Rail Elements (`MultiSelect`):** Choose visible chrome (`Wake Phrase`, `Simulate Pill`, `Alerts`).
 
-3. **`Performance` (Tier & OLED Safety)**
+3. **`Sound` (Optional Synthesized Earcons)**
+   - **Master Toggle (`soundEffectsEnabled`):** Optional procedural glass & harmonic earcons (`0 Hz` idle, zero binary assets, routed over `AudioAttributes.USAGE_ASSISTANT` + `ALLOW_CAPTURE_BY_NONE` so earcons work on `SILENT` ringer mode without stealing `AudioFocus`).
+   - **Sound Profile (`CARDS`):** `Orbit Glass`, `Velvet Pulse`, and `Crystal Harmonic` (live preview on selection + `▶ Preview` action button).
+   - **Effect Volume (`IntStepperControl`):** `10..100%` (`60%` default, perceptual curve).
+   - **Active Sound Categories (`MultiSelect`):** `Voice & Wake`, `Carousel Motion`, `Tactile Controls`, and `Timer Chime` (silent during `LISTENING` interim speech updates).
+   - **Night Dim Audio (`CHIPS`):** `Soften (35%)` *(default)*, `Mute UI` *(keeps timer chime audible)*, or `Full`.
+
+4. **`Performance` (Tier & OLED Safety)**
    - **Visual Performance Tier (`CARDS`):** `TIER_0_ULTRA_LIGHT (15 fps • Minimal snap)`, `TIER_1_BALANCED (30 fps • Liquid worm)`, and `TIER_2_HIGH_CRAFT (60 fps • Plasma flare • Aura & particles)`.
    - **Conditional Thermal Override Banner:** Shown automatically when M1 `AppliancePowerThermalMonitor` throttles `effectiveTier < baseTier`.
    - **OLED Drift Controls:** Conditional `Lissajous OLED Pixel Drift` toggle, `Drift Amplitude Override` stepper (`0 = Auto, 2..12 px`), live telemetry banner, and `[Step Now]` button.
 
-4. **`Hub & Voice` (Injected by `:app` via `CustomizationSectionProvider`)**
+5. **`Hub & Voice` (Injected by `:app` via `CustomizationSectionProvider`)**
    - **Wake Phrase (`"Okay Nabu"` / `"Hey Jarvis"`),** **Default Hub Room Name (`TextControl`),** read-only **Extensible Module Slots** status banner (M3/M4/M5), **`Open Admin`** kiosk shortcut, and destructive **`Reset All Customizations`**.
 
 ---

@@ -65,6 +65,7 @@ class OrbitAmbientHostView(
     private val lightSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_LIGHT)
 
     private var prefs: AmbientUiPreferences = preferencesStore.load()
+    private val soundEngine = OrbitSoundEngine(context)
     private var currentTuning: VisualTuningConfig = VisualTuningConfig.forTier(prefs.preferredTier, prefs.panelType)
     private var setupFeed: SetupReadinessFeed = SetupReadinessFeed()
     private var healthFeed: ApplianceHealthFeed = ApplianceHealthFeed()
@@ -72,6 +73,8 @@ class OrbitAmbientHostView(
     private var lastAnswerFeed: LastAnswerFeed = LastAnswerFeed()
 
     private var currentState: OrbitAmbientState = OrbitAmbientState.IDLE
+    private var lastSoundedState: OrbitAmbientState = OrbitAmbientState.IDLE
+    private var lastFocusedIndexForSound: Int = -1
     private var safeInsets: SafeInsetsPx = BurnInMitigationEngine.computeSafeInsets(0, 0, 0, 0, density)
     private var driftStep: Int = 0
     private var quadrantStep: Int = 0
@@ -107,6 +110,10 @@ class OrbitAmbientHostView(
             prefs = prefs.copy(nightDimPolicy = next)
             persistAndRefresh()
         },
+        onToggleSoundEffects = {
+            prefs = prefs.copy(soundEffectsEnabled = !prefs.soundEffectsEnabled)
+            persistAndRefresh()
+        },
         onCycleTier = {
             val nextTier = when (prefs.preferredTier) {
                 PerformanceTier.TIER_0_ULTRA_LIGHT -> PerformanceTier.TIER_1_BALANCED
@@ -123,11 +130,15 @@ class OrbitAmbientHostView(
         onSimulateWake = { startDemoTurn() },
         onSwapWakePhrase = { callbacks.onWakePhraseToggled() },
         onStepDriftNow = { stepPixelDrift(advanceQuadrant = false) },
-        onOpenCustomize = { customizationDrawer.open() },
+        onOpenCustomize = {
+            soundEngine.play(OrbitSoundCue.DRAWER_OPEN)
+            customizationDrawer.open()
+        },
         onTimerSummaryChanged = { summary ->
             activeTimerSummary = summary
             bindAllCardsRuntime()
-        }
+        },
+        onSoundCue = { cue -> soundEngine.play(cue) }
     )
 
     private val timeTickReceiver = object : BroadcastReceiver() {
@@ -206,6 +217,10 @@ class OrbitAmbientHostView(
         }
 
         carousel.onFocusChanged = { index, count, _ ->
+            if (carousel.isMoving() && index != lastFocusedIndexForSound) {
+                soundEngine.playCarouselTick(index, count)
+            }
+            lastFocusedIndexForSound = index
             paginationIndicator.updateProgress(
                 continuousPage = index.toFloat(),
                 count = count,
@@ -225,6 +240,7 @@ class OrbitAmbientHostView(
         }
         carousel.onSnapSettled = { _ ->
             paginationIndicator.triggerSnapArrivalFlare()
+            soundEngine.play(OrbitSoundCue.CAROUSEL_SETTLE)
         }
         paginationIndicator.onPageTappedOrScrubbed = { idx ->
             carousel.scrollToIndex(idx, animate = true)
@@ -239,11 +255,18 @@ class OrbitAmbientHostView(
         addView(customizationDrawer, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         topRail.onSimulateClicked = { startDemoTurn() }
-        topRail.onCustomizeClicked = { customizationDrawer.open() }
-        topRail.onWakePillClicked = { callbacks.onWakePhraseToggled() }
+        topRail.onCustomizeClicked = {
+            soundEngine.play(OrbitSoundCue.DRAWER_OPEN)
+            customizationDrawer.open()
+        }
+        topRail.onWakePillClicked = {
+            callbacks.onWakePhraseToggled()
+            soundEngine.play(OrbitSoundCue.TAP_SOFT)
+        }
 
         assistantOverlay.onStatePresented = { st, _ ->
             currentState = st
+            soundForVoiceState(st)
             applyBackdropRecede(active = true)
         }
         assistantOverlay.onDemoTurnCompleted = { prompt, answer ->
@@ -252,13 +275,20 @@ class OrbitAmbientHostView(
             carousel.scrollToSlot(AmbientUiDefaults.SLOT_LAST_ANSWER, animate = true)
             scheduleLastAnswerAutoReturn()
         }
+        assistantOverlay.onUserDismissedOverlay = {
+            soundEngine.play(OrbitSoundCue.VOICE_DISMISS)
+        }
         assistantOverlay.onRequestDismissToIdle = {
             currentState = OrbitAmbientState.IDLE
+            lastSoundedState = OrbitAmbientState.IDLE
             applyBackdropRecede(active = false)
             applyVisualState()
         }
         assistantOverlay.onManualStateSelected = { st ->
             currentState = st
+            if (st == OrbitAmbientState.IDLE || st == OrbitAmbientState.OFFLINE_DEGRADED) {
+                lastSoundedState = st
+            }
             val active = st != OrbitAmbientState.IDLE && st != OrbitAmbientState.OFFLINE_DEGRADED
             applyBackdropRecede(active)
             topRail.bind(prefs, currentState, healthFeed)
@@ -285,6 +315,8 @@ class OrbitAmbientHostView(
         customizationDrawer.onOpenKioskAdmin = {
             callbacks.onOpenAdminEscapeHatch()
         }
+        customizationDrawer.onSoundCue = { cue -> soundEngine.play(cue) }
+        customizationDrawer.onPreviewSoundPack = { theme -> soundEngine.previewTheme(theme) }
 
         rebuildDeckIfNeeded(preserveFocus = false)
         applySafeInsets(safeInsets)
@@ -324,6 +356,7 @@ class OrbitAmbientHostView(
     fun onHostStart() {
         if (isLifecycleStarted) return
         isLifecycleStarted = true
+        soundEngine.onHostStart()
         if (!isReceiverRegistered) {
             val filter = IntentFilter().apply {
                 addAction(Intent.ACTION_TIME_TICK)
@@ -345,6 +378,7 @@ class OrbitAmbientHostView(
 
     fun onHostStop() {
         isLifecycleStarted = false
+        soundEngine.onHostStop()
         mainHandler.removeCallbacks(driftRunnable)
         mainHandler.removeCallbacks(quadrantTickRunnable)
         mainHandler.removeCallbacks(sensorLowLuxRunnable)
@@ -416,8 +450,12 @@ class OrbitAmbientHostView(
         customizationDrawer.open(initialTabId)
     }
 
-    fun closeCustomizationDrawer() {
-        customizationDrawer.close()
+    fun closeCustomizationDrawer(fromUser: Boolean = false) {
+        customizationDrawer.close(fromUser = fromUser)
+    }
+
+    fun dismissAssistantOverlayFromUser() {
+        assistantOverlay.cancelAllAndReturnToIdle(fromUser = true)
     }
 
     fun isDrawerOpen(): Boolean = customizationDrawer.isOpen()
@@ -548,6 +586,7 @@ class OrbitAmbientHostView(
 
     private fun applyVisualState() {
         val nightDim = isNightDimActive()
+        soundEngine.configure(prefs, nightDim)
         setBackgroundColor(panelBackgroundColor())
         carousel.applyVisualStyle(
             tier = currentTuning.tier,
@@ -656,6 +695,29 @@ class OrbitAmbientHostView(
 
     private fun panelBackgroundColor(): Int =
         if (prefs.panelType == DisplayPanelType.OLED) AmbientColors.CANVAS_TRUE_BLACK else AmbientColors.CANVAS_LCD_FLOOR
+
+    private fun soundForVoiceState(state: OrbitAmbientState) {
+        if (state == lastSoundedState) return
+        val prev = lastSoundedState
+        lastSoundedState = state
+        when (state) {
+            OrbitAmbientState.WAKE_DETECTED -> soundEngine.play(OrbitSoundCue.VOICE_WAKE)
+            OrbitAmbientState.LISTENING -> {
+                if (prev != OrbitAmbientState.WAKE_DETECTED && prev != OrbitAmbientState.LISTENING) {
+                    soundEngine.play(OrbitSoundCue.VOICE_WAKE)
+                }
+            }
+            OrbitAmbientState.THINKING -> soundEngine.play(OrbitSoundCue.VOICE_THINKING)
+            OrbitAmbientState.SPEAKING, OrbitAmbientState.ANNOUNCING -> soundEngine.play(OrbitSoundCue.VOICE_SPEAKING)
+            OrbitAmbientState.ERROR_TRANSIENT -> soundEngine.play(OrbitSoundCue.VOICE_ERROR)
+            OrbitAmbientState.IDLE, OrbitAmbientState.OFFLINE_DEGRADED -> Unit
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        soundEngine.release()
+        super.onDetachedFromWindow()
+    }
 
     private fun minTier(a: PerformanceTier, b: PerformanceTier): PerformanceTier =
         if (a.ordinal <= b.ordinal) a else b

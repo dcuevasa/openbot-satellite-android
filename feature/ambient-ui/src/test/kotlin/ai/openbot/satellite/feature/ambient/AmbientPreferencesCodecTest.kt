@@ -18,6 +18,11 @@ class AmbientPreferencesCodecTest {
             burnInDriftEnabled = false,
             nightDimPolicy = NightDimPolicy.ALWAYS_DIM,
             warmAmberNightNumerals = true,
+            soundEffectsEnabled = false,
+            soundTheme = OrbitSoundTheme.VELVET_PULSE,
+            soundVolumePercent = 40,
+            soundCategories = setOf("voice", "timers"),
+            nightSoundPolicy = NightSoundPolicy.MUTE_UI,
             showDemoTrigger = false,
             isMicMuted = true,
             use24HourClock = false,
@@ -38,6 +43,11 @@ class AmbientPreferencesCodecTest {
         assertFalse(decoded.burnInDriftEnabled)
         assertEquals(NightDimPolicy.ALWAYS_DIM, decoded.nightDimPolicy)
         assertTrue(decoded.warmAmberNightNumerals)
+        assertFalse(decoded.soundEffectsEnabled)
+        assertEquals(OrbitSoundTheme.VELVET_PULSE, decoded.soundTheme)
+        assertEquals(40, decoded.soundVolumePercent)
+        assertEquals(setOf("voice", "timers"), decoded.soundCategories)
+        assertEquals(NightSoundPolicy.MUTE_UI, decoded.nightSoundPolicy)
         assertFalse(decoded.showDemoTrigger)
         assertTrue(decoded.isMicMuted)
         assertFalse(decoded.use24HourClock)

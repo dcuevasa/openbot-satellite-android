@@ -3,6 +3,7 @@ package ai.openbot.satellite.feature.ambient
 import ai.openbot.satellite.core.contracts.AmbientWidgetKind
 import ai.openbot.satellite.core.contracts.CustomizationSectionDescriptor
 import ai.openbot.satellite.core.contracts.CustomizationSectionProvider
+import ai.openbot.satellite.core.contracts.MultiSelectControl
 import ai.openbot.satellite.core.contracts.ToggleControl
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -128,5 +129,12 @@ class ModularCustomizationTest {
         val desc = provider.buildSection(emptyMap())
         assertEquals("m3_voice_preview", desc.sectionId)
         assertEquals(1, desc.controls.size)
+    }
+
+    @Test
+    fun quickControlsBlueprintIncludesSoundFxTile() {
+        val quickBp = AmbientWidgetRegistry.getBlueprint(AmbientWidgetBlueprint.BLUEPRINT_QUICK_CONTROLS)!!
+        val tilesControl = quickBp.settingsSchema.filterIsInstance<MultiSelectControl>().first { it.key == "tiles" }
+        assertTrue(tilesControl.options.any { it.id == "sound_fx" })
     }
 }

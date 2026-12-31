@@ -471,6 +471,7 @@ object AmbientWidgetRegistry {
                         options = listOf(
                             SelectOption("mic_mute", "Mic Mute"),
                             SelectOption("night_dim", "Night Dim"),
+                            SelectOption("sound_fx", "Sound FX"),
                             SelectOption("tier_cycle", "Visual Tier"),
                             SelectOption("simulate", "Simulate"),
                             SelectOption("wake_swap", "Wake Phrase"),

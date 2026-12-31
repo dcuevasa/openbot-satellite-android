@@ -80,6 +80,7 @@ class OrbitAssistantOverlayView(
     var onStatePresented: ((OrbitAmbientState, String?) -> Unit)? = null
     var onDemoTurnCompleted: ((prompt: String, answer: String) -> Unit)? = null
     var onRequestDismissToIdle: (() -> Unit)? = null
+    var onUserDismissedOverlay: (() -> Unit)? = null
     var onManualStateSelected: ((OrbitAmbientState) -> Unit)? = null
 
     private val frameCallback = object : Choreographer.FrameCallback {
@@ -108,7 +109,7 @@ class OrbitAssistantOverlayView(
 
         setOnClickListener {
             if (ambientState != OrbitAmbientState.IDLE && ambientState != OrbitAmbientState.OFFLINE_DEGRADED) {
-                cancelAllAndReturnToIdle()
+                cancelAllAndReturnToIdle(fromUser = true)
             }
         }
 
@@ -142,7 +143,7 @@ class OrbitAssistantOverlayView(
         }
 
         cancelBtn = makePill("✕ Cancel") {
-            cancelAllAndReturnToIdle()
+            cancelAllAndReturnToIdle(fromUser = true)
         }.apply {
             contentDescription = "Cancel active voice session"
         }
@@ -350,10 +351,14 @@ class OrbitAssistantOverlayView(
         }
     }
 
-    fun cancelAllAndReturnToIdle() {
+    fun cancelAllAndReturnToIdle(fromUser: Boolean = false) {
         clearDemoTimers()
         isDemoWalkthroughRunning = false
+        val wasActive = ambientState != OrbitAmbientState.IDLE && ambientState != OrbitAmbientState.OFFLINE_DEGRADED
         hideToIdle()
+        if (fromUser && wasActive) {
+            onUserDismissedOverlay?.invoke()
+        }
         onRequestDismissToIdle?.invoke()
     }
 

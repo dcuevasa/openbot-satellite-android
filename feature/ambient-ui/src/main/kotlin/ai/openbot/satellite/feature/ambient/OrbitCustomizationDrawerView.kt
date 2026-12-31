@@ -83,6 +83,8 @@ class OrbitCustomizationDrawerView(
     var onStepDriftNow: (() -> Unit)? = null
     var onOpenKioskAdmin: (() -> Unit)? = null
     var onDrawerVisibilityChanged: ((isOpen: Boolean) -> Unit)? = null
+    var onSoundCue: ((OrbitSoundCue) -> Unit)? = null
+    var onPreviewSoundPack: ((OrbitSoundTheme?) -> Unit)? = null
 
     private var sheetRightInsetPx: Int = 0
 
@@ -90,7 +92,7 @@ class OrbitCustomizationDrawerView(
         visibility = View.GONE
         isClickable = true
         setBackgroundColor(AmbientColors.SCRIM_DRAWER)
-        setOnClickListener { close() }
+        setOnClickListener { close(fromUser = true) }
 
         registerBuiltInProviders()
 
@@ -123,7 +125,7 @@ class OrbitCustomizationDrawerView(
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             }
         )
-        header.addView(makePill("Done") { close() }.apply { contentDescription = "Close customization drawer" })
+        header.addView(makePill("Done") { close(fromUser = true) }.apply { contentDescription = "Close customization drawer" })
 
         tabBar.apply {
             orientation = LinearLayout.HORIZONTAL
@@ -214,11 +216,16 @@ class OrbitCustomizationDrawerView(
         onDrawerVisibilityChanged?.invoke(true)
     }
 
-    fun close() {
+    fun close() = close(fromUser = false)
+
+    fun close(fromUser: Boolean) {
         mainHandler.removeCallbacks(autoCloseRunnable)
         if (visibility != View.GONE) {
             visibility = View.GONE
             isCatalogOpen = false
+            if (fromUser) {
+                onSoundCue?.invoke(OrbitSoundCue.DRAWER_CLOSE)
+            }
             onDrawerVisibilityChanged?.invoke(false)
         }
     }
@@ -329,6 +336,91 @@ class OrbitCustomizationDrawerView(
 
         registerSectionProvider(
             object : CustomizationSectionProvider {
+                override val sectionId: String = "sound"
+
+                override fun buildSection(currentValues: Map<String, String>): CustomizationSectionDescriptor =
+                    CustomizationSectionDescriptor(
+                        sectionId = sectionId,
+                        tabLabel = "Sound",
+                        headerTitle = "Optional Sound & Earcons",
+                        order = 15,
+                        controls = listOf(
+                            ToggleControl(
+                                key = "soundEffectsEnabled",
+                                title = "Sound Effects",
+                                subtitle = "Optional glass & harmonic earcons (0 Hz idle)",
+                                defaultValue = true
+                            ),
+                            SingleSelectControl(
+                                key = "soundTheme",
+                                title = "Sound Profile",
+                                options = OrbitSoundTheme.entries.map {
+                                    SelectOption(it.id, it.displayName, it.subtitle)
+                                },
+                                defaultOptionId = OrbitSoundTheme.DEFAULT.id,
+                                presentation = SelectPresentation.CARDS,
+                                visibilityRule = SettingVisibilityRule("soundEffectsEnabled", equalsValue = "true")
+                            ),
+                            IntStepperControl(
+                                key = "soundVolumePercent",
+                                title = "Effect Volume",
+                                subtitle = "Routes via Assistant stream (works on Silent ringer)",
+                                min = 10,
+                                max = 100,
+                                step = 10,
+                                unitSuffix = "%",
+                                defaultValue = 60,
+                                visibilityRule = SettingVisibilityRule("soundEffectsEnabled", equalsValue = "true")
+                            ),
+                            MultiSelectControl(
+                                key = "soundCategories",
+                                title = "Active Sound Categories",
+                                options = OrbitSoundCategory.entries.map { SelectOption(it.id, it.label) },
+                                defaultSelectedIds = AmbientUiPreferences.DEFAULT_SOUND_CATEGORIES,
+                                minSelected = 1,
+                                visibilityRule = SettingVisibilityRule("soundEffectsEnabled", equalsValue = "true")
+                            ),
+                            SingleSelectControl(
+                                key = "nightSoundPolicy",
+                                title = "Night Dim Audio",
+                                subtitle = "Behavior when Night Dim is active",
+                                options = NightSoundPolicy.entries.map { SelectOption(it.id, it.label) },
+                                defaultOptionId = NightSoundPolicy.ATTENUATE.id,
+                                presentation = SelectPresentation.CHIPS,
+                                visibilityRule = SettingVisibilityRule("soundEffectsEnabled", equalsValue = "true")
+                            ),
+                            ActionControl(
+                                key = "preview_sound_pack",
+                                title = "Preview Sound Profile",
+                                subtitle = "Plays wake shimmer & tactile chime",
+                                buttonLabel = "▶ Preview",
+                                actionId = "preview_sound_pack",
+                                visibilityRule = SettingVisibilityRule("soundEffectsEnabled", equalsValue = "true")
+                            )
+                        )
+                    )
+
+                override fun onSettingChanged(key: String, newValue: String) {
+                    emitUpdate(prefs.withControlValue(key, newValue))
+                    when (key) {
+                        "soundEffectsEnabled" -> if (newValue.toBooleanStrictOrNull() == true) {
+                            onSoundCue?.invoke(OrbitSoundCue.TOGGLE_ON)
+                        }
+                        "soundTheme" -> onPreviewSoundPack?.invoke(OrbitSoundTheme.fromId(newValue))
+                        else -> Unit
+                    }
+                }
+
+                override fun onActionTriggered(actionId: String) {
+                    if (actionId == "preview_sound_pack") {
+                        onPreviewSoundPack?.invoke(null)
+                    }
+                }
+            }
+        )
+
+        registerSectionProvider(
+            object : CustomizationSectionProvider {
                 override val sectionId: String = "performance"
 
                 override fun buildSection(currentValues: Map<String, String>): CustomizationSectionDescriptor {
@@ -416,6 +508,7 @@ class OrbitCustomizationDrawerView(
                 override fun onActionTriggered(actionId: String) {
                     if (actionId == "step_drift_now") {
                         onStepDriftNow?.invoke()
+                        onSoundCue?.invoke(OrbitSoundCue.TAP_SOFT)
                     }
                 }
             }
@@ -435,6 +528,7 @@ class OrbitCustomizationDrawerView(
         tabBar.removeAllViews()
         tabBar.addView(
             makeTabChip("Deck", activeTabId == TAB_DECK) {
+                if (activeTabId != TAB_DECK) onSoundCue?.invoke(OrbitSoundCue.TAP_SOFT)
                 activeTabId = TAB_DECK
                 render()
             },
@@ -445,6 +539,7 @@ class OrbitCustomizationDrawerView(
         orderedSections.forEachIndexed { idx, (_, desc) ->
             tabBar.addView(
                 makeTabChip(desc.tabLabel, activeTabId == desc.sectionId) {
+                    if (activeTabId != desc.sectionId) onSoundCue?.invoke(OrbitSoundCue.TAP_SOFT)
                     activeTabId = desc.sectionId
                     render()
                 },
@@ -466,7 +561,13 @@ class OrbitCustomizationDrawerView(
                     container = contentContainer,
                     controls = desc.controls,
                     currentValues = valueMap,
-                    onValueChanged = { k, v -> provider.onSettingChanged(k, v) },
+                    onValueChanged = { k, v ->
+                        provider.onSettingChanged(k, v)
+                        if (k != "soundEffectsEnabled" && k != "soundTheme") {
+                            val isToggle = desc.controls.any { it is ToggleControl && it.key == k }
+                            if (!isToggle) onSoundCue?.invoke(OrbitSoundCue.TAP_SOFT)
+                        }
+                    },
                     onAction = { id -> provider.onActionTriggered(id) }
                 )
             }
@@ -540,7 +641,11 @@ class OrbitCustomizationDrawerView(
                     if (item.enabled) prefs.accentPreset.primaryArgb else AmbientColors.BORDER_HAIRLINE_BASE,
                     8f
                 )
-                setOnClickListener { emitUpdate(prefs.setSlotEnabled(item.slot.slotId, !item.enabled)) }
+                setOnClickListener {
+                    val nextEnabled = !item.enabled
+                    emitUpdate(prefs.setSlotEnabled(item.slot.slotId, nextEnabled))
+                    onSoundCue?.invoke(if (nextEnabled) OrbitSoundCue.TOGGLE_ON else OrbitSoundCue.TOGGLE_OFF)
+                }
             }
 
             val labelCol = LinearLayout(context).apply {
@@ -587,8 +692,14 @@ class OrbitCustomizationDrawerView(
                 }
             }
 
-            val upBtn = makeIconBtn("↑", index > 0) { emitUpdate(prefs.moveSlot(item.slot.slotId, -1)) }
-            val downBtn = makeIconBtn("↓", index < items.lastIndex) { emitUpdate(prefs.moveSlot(item.slot.slotId, 1)) }
+            val upBtn = makeIconBtn("↑", index > 0) {
+                emitUpdate(prefs.moveSlot(item.slot.slotId, -1))
+                onSoundCue?.invoke(OrbitSoundCue.TAP_SOFT)
+            }
+            val downBtn = makeIconBtn("↓", index < items.lastIndex) {
+                emitUpdate(prefs.moveSlot(item.slot.slotId, 1))
+                onSoundCue?.invoke(OrbitSoundCue.TAP_SOFT)
+            }
 
             row.addView(toggle)
             row.addView(labelCol)
@@ -672,6 +783,7 @@ class OrbitCustomizationDrawerView(
                 isCatalogOpen = false
                 expandedSlotId = targetId
                 emitUpdate(updated)
+                onSoundCue?.invoke(OrbitSoundCue.TOGGLE_ON)
                 onSlotAddedAndFocusRequested?.invoke(targetId)
             }
             actionBtn.isEnabled = canAddMore || existingMatch?.enabled == false
@@ -710,6 +822,7 @@ class OrbitCustomizationDrawerView(
             spanRow.addView(
                 makeToggleChip("${span}c", item.slot.columnSpan == span) {
                     emitUpdate(prefs.updateSlotColumnSpan(item.slot.slotId, span))
+                    onSoundCue?.invoke(OrbitSoundCue.TAP_SOFT)
                 },
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                     if (idx < spans.lastIndex) marginEnd = dp(5)
@@ -733,6 +846,8 @@ class OrbitCustomizationDrawerView(
             currentValues = currentCfg,
             onValueChanged = { key, value ->
                 emitUpdate(prefs.updateSlotConfig(item.slot.slotId, key, value))
+                val isToggle = bp.settingsSchema.any { it is ToggleControl && it.key == key }
+                if (!isToggle) onSoundCue?.invoke(OrbitSoundCue.TAP_SOFT)
             },
             onAction = { actionId ->
                 if (actionId == "open_customize") {
@@ -818,7 +933,12 @@ class OrbitCustomizationDrawerView(
             setPadding(dp(10), dp(8), dp(10), dp(8))
             background = roundedBox(AmbientColors.SURFACE_CHIP, AmbientColors.BORDER_HAIRLINE_BASE, 10f)
             isClickable = true
-            setOnClickListener { onValueChanged(control.key, (!checked).toString()) }
+            setOnClickListener {
+                onValueChanged(control.key, (!checked).toString())
+                if (control.key != "soundEffectsEnabled") {
+                    onSoundCue?.invoke(if (!checked) OrbitSoundCue.TOGGLE_ON else OrbitSoundCue.TOGGLE_OFF)
+                }
+            }
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = dp(6)
             }

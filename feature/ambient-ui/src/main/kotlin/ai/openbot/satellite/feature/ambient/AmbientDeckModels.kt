@@ -69,6 +69,11 @@ data class AmbientUiPreferences(
     val paginationStyle: PaginationMotionStyle = PaginationMotionStyle.AUTO_BY_TIER,
     val nightDimPolicy: NightDimPolicy = NightDimPolicy.AUTO,
     val warmAmberNightNumerals: Boolean = false,
+    val soundEffectsEnabled: Boolean = true,
+    val soundTheme: OrbitSoundTheme = OrbitSoundTheme.DEFAULT,
+    val soundVolumePercent: Int = 60,
+    val soundCategories: Set<String> = DEFAULT_SOUND_CATEGORIES,
+    val nightSoundPolicy: NightSoundPolicy = NightSoundPolicy.ATTENUATE,
     val showDemoTrigger: Boolean = true,
     val visibleTopRailItems: Set<String> = DEFAULT_TOP_RAIL_ITEMS,
     val isMicMuted: Boolean = false,
@@ -108,11 +113,15 @@ data class AmbientUiPreferences(
         val clampedTtl = lastAnswerTtlSec.coerceIn(0, 300)
         val clampedDriftOverride = if (driftAmplitudeOverridePx <= 0) 0 else driftAmplitudeOverridePx.coerceIn(2, 12)
         val cleanRail = if (visibleTopRailItems.isEmpty()) setOf("alerts") else visibleTopRailItems
+        val clampedSoundVolume = soundVolumePercent.coerceIn(10, 100)
+        val cleanSoundCategories = if (soundCategories.isEmpty()) setOf("voice") else soundCategories
         return copy(
             deckItems = finalDeck,
             lastAnswerTtlSec = clampedTtl,
             driftAmplitudeOverridePx = clampedDriftOverride,
-            visibleTopRailItems = cleanRail
+            visibleTopRailItems = cleanRail,
+            soundVolumePercent = clampedSoundVolume,
+            soundCategories = cleanSoundCategories
         )
     }
 
@@ -265,6 +274,11 @@ data class AmbientUiPreferences(
         map["panelType"] = panelType.name
         map["nightDimPolicy"] = nightDimPolicy.id
         map["warmAmberNightNumerals"] = warmAmberNightNumerals.toString()
+        map["soundEffectsEnabled"] = soundEffectsEnabled.toString()
+        map["soundTheme"] = soundTheme.id
+        map["soundVolumePercent"] = soundVolumePercent.toString()
+        map["soundCategories"] = soundCategories.joinToString(",")
+        map["nightSoundPolicy"] = nightSoundPolicy.id
         val effectiveRail = visibleTopRailItems.toMutableSet().apply {
             if (showDemoTrigger) add("simulate") else remove("simulate")
         }
@@ -285,6 +299,14 @@ data class AmbientUiPreferences(
             "panelType" -> copy(panelType = DisplayPanelType.entries.firstOrNull { it.name == value } ?: panelType)
             "nightDimPolicy" -> copy(nightDimPolicy = NightDimPolicy.fromId(value))
             "warmAmberNightNumerals" -> copy(warmAmberNightNumerals = value.toBooleanStrictOrNull() ?: warmAmberNightNumerals)
+            "soundEffectsEnabled" -> copy(soundEffectsEnabled = value.toBooleanStrictOrNull() ?: soundEffectsEnabled)
+            "soundTheme" -> copy(soundTheme = OrbitSoundTheme.fromId(value))
+            "soundVolumePercent" -> copy(soundVolumePercent = value.toIntOrNull() ?: soundVolumePercent)
+            "soundCategories" -> {
+                val parsed = value.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+                copy(soundCategories = parsed)
+            }
+            "nightSoundPolicy" -> copy(nightSoundPolicy = NightSoundPolicy.fromId(value))
             "visibleTopRailItems" -> {
                 val parsed = value.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
                 copy(visibleTopRailItems = parsed, showDemoTrigger = "simulate" in parsed)
@@ -310,6 +332,7 @@ data class AmbientUiPreferences(
 
     companion object {
         val DEFAULT_TOP_RAIL_ITEMS: Set<String> = setOf("wake", "simulate", "alerts")
+        val DEFAULT_SOUND_CATEGORIES: Set<String> = OrbitSoundCategory.entries.map { it.id }.toSet()
     }
 }
 
@@ -640,6 +663,16 @@ object AmbientPreferencesCodec {
             append("\"paginationStyle\":").append(MiniJson.escape(n.paginationStyle.id)).append(',')
             append("\"nightDimPolicy\":").append(MiniJson.escape(n.nightDimPolicy.id)).append(',')
             append("\"warmAmberNightNumerals\":").append(n.warmAmberNightNumerals).append(',')
+            append("\"soundEffectsEnabled\":").append(n.soundEffectsEnabled).append(',')
+            append("\"soundTheme\":").append(MiniJson.escape(n.soundTheme.id)).append(',')
+            append("\"soundVolumePercent\":").append(n.soundVolumePercent).append(',')
+            append("\"soundCategories\":[")
+            n.soundCategories.forEachIndexed { idx, item ->
+                if (idx > 0) append(',')
+                append(MiniJson.escape(item))
+            }
+            append("],")
+            append("\"nightSoundPolicy\":").append(MiniJson.escape(n.nightSoundPolicy.id)).append(',')
             append("\"showDemoTrigger\":").append(n.showDemoTrigger).append(',')
             append("\"visibleTopRailItems\":[")
             n.visibleTopRailItems.forEachIndexed { idx, item ->
@@ -714,6 +747,12 @@ object AmbientPreferencesCodec {
             }
 
             val showDemo = (map["showDemoTrigger"] as? Boolean) ?: true
+            val rawSoundCategories = map["soundCategories"] as? List<Any?>
+            val soundCats = if (rawSoundCategories != null) {
+                rawSoundCategories.mapNotNull { it as? String }.toSet()
+            } else {
+                AmbientUiPreferences.DEFAULT_SOUND_CATEGORIES
+            }
             val rawRail = map["visibleTopRailItems"] as? List<Any?>
             val railItems = if (rawRail != null) {
                 rawRail.mapNotNull { it as? String }.toSet()
@@ -741,6 +780,11 @@ object AmbientPreferencesCodec {
                 paginationStyle = PaginationMotionStyle.fromId(map["paginationStyle"] as? String),
                 nightDimPolicy = NightDimPolicy.fromId(map["nightDimPolicy"] as? String),
                 warmAmberNightNumerals = (map["warmAmberNightNumerals"] as? Boolean) ?: false,
+                soundEffectsEnabled = (map["soundEffectsEnabled"] as? Boolean) ?: true,
+                soundTheme = OrbitSoundTheme.fromId(map["soundTheme"] as? String),
+                soundVolumePercent = (map["soundVolumePercent"] as? Number)?.toInt() ?: 60,
+                soundCategories = soundCats,
+                nightSoundPolicy = NightSoundPolicy.fromId(map["nightSoundPolicy"] as? String),
                 showDemoTrigger = showDemo,
                 visibleTopRailItems = railItems,
                 isMicMuted = (map["isMicMuted"] as? Boolean) ?: false,

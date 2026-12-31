@@ -148,10 +148,8 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         when {
-            ambientHostView.isDrawerOpen() -> ambientHostView.closeCustomizationDrawer()
-            ambientHostView.isAssistantOverlayVisible() -> ambientHostView.updateSessionState(
-                ai.openbot.satellite.core.contracts.AssistantSessionState.IDLE
-            )
+            ambientHostView.isDrawerOpen() -> ambientHostView.closeCustomizationDrawer(fromUser = true)
+            ambientHostView.isAssistantOverlayVisible() -> ambientHostView.dismissAssistantOverlayFromUser()
             else -> super.onBackPressed()
         }
     }

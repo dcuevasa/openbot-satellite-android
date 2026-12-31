@@ -67,6 +67,7 @@ class OrbitPaginationIndicatorView(
 
     // Pre-allocated render buffer to keep onDraw strictly GC-free.
     private val renderBuffer = PaginationRenderBuffer(16)
+    private var activeTouchPageIndex: Int = -1
 
     var onPageTappedOrScrubbed: ((index: Int) -> Unit)? = null
 
@@ -191,12 +192,20 @@ class OrbitPaginationIndicatorView(
                 val right = (width + trackW) * 0.5f + pad
                 if (event.x in left..right) {
                     val idx = PaginationIndicatorMath.mapTouchXToPageIndex(event.x, width.toFloat(), itemCount, density)
-                    onPageTappedOrScrubbed?.invoke(idx)
+                    if (idx != activeTouchPageIndex) {
+                        activeTouchPageIndex = idx
+                        onPageTappedOrScrubbed?.invoke(idx)
+                    }
                     return true
                 }
             }
             MotionEvent.ACTION_UP -> {
+                activeTouchPageIndex = -1
                 performClick()
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                activeTouchPageIndex = -1
                 return true
             }
         }

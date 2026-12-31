@@ -39,12 +39,14 @@ data class OrbitCardActions(
     val onOpenAdmin: () -> Unit = {},
     val onToggleMicMute: () -> Unit = {},
     val onToggleNightDim: () -> Unit = {},
+    val onToggleSoundEffects: () -> Unit = {},
     val onCycleTier: () -> Unit = {},
     val onSimulateWake: () -> Unit = {},
     val onSwapWakePhrase: () -> Unit = {},
     val onStepDriftNow: () -> Unit = {},
     val onOpenCustomize: () -> Unit = {},
-    val onTimerSummaryChanged: (String) -> Unit = {}
+    val onTimerSummaryChanged: (String) -> Unit = {},
+    val onSoundCue: (OrbitSoundCue) -> Unit = {}
 )
 
 /**
@@ -60,7 +62,13 @@ object OrbitCardFactory {
             AmbientWidgetBlueprint.BLUEPRINT_CLOCK -> ClockCardView(context, slot.slotId, slot.columnSpan)
             AmbientWidgetBlueprint.BLUEPRINT_WEATHER -> WeatherCardView(context, slot.slotId, slot.columnSpan)
             AmbientWidgetBlueprint.BLUEPRINT_LAST_ANSWER -> LastAnswerCardView(context, slot.slotId, slot.columnSpan)
-            AmbientWidgetBlueprint.BLUEPRINT_TIMERS_AGENDA -> TimersAgendaCardView(context, slot.slotId, slot.columnSpan, actions.onTimerSummaryChanged)
+            AmbientWidgetBlueprint.BLUEPRINT_TIMERS_AGENDA -> TimersAgendaCardView(
+                context = context,
+                slotId = slot.slotId,
+                columnSpan = slot.columnSpan,
+                onTimerSummaryChanged = actions.onTimerSummaryChanged,
+                onSoundCue = actions.onSoundCue
+            )
             AmbientWidgetBlueprint.BLUEPRINT_HEALTH -> ApplianceHealthCardView(context, slot.slotId, slot.columnSpan)
             AmbientWidgetBlueprint.BLUEPRINT_QUICK_CONTROLS -> QuickControlsCardView(
                 context = context,
@@ -68,14 +76,21 @@ object OrbitCardFactory {
                 columnSpan = slot.columnSpan,
                 onToggleMicMute = actions.onToggleMicMute,
                 onToggleNightDim = actions.onToggleNightDim,
+                onToggleSoundEffects = actions.onToggleSoundEffects,
                 onCycleTier = actions.onCycleTier,
                 onSimulateWake = actions.onSimulateWake,
                 onSwapWakePhrase = actions.onSwapWakePhrase,
                 onStepDriftNow = actions.onStepDriftNow,
-                onOpenCustomize = actions.onOpenCustomize
+                onOpenCustomize = actions.onOpenCustomize,
+                onSoundCue = actions.onSoundCue
             )
             AmbientWidgetBlueprint.BLUEPRINT_PINBOARD -> PinboardNoteCardView(context, slot.slotId, slot.columnSpan)
-            AmbientWidgetBlueprint.BLUEPRINT_SMART_HOME -> SmartHomeTilesCardView(context, slot.slotId, slot.columnSpan)
+            AmbientWidgetBlueprint.BLUEPRINT_SMART_HOME -> SmartHomeTilesCardView(
+                context = context,
+                slotId = slot.slotId,
+                columnSpan = slot.columnSpan,
+                onSoundCue = actions.onSoundCue
+            )
             else -> PinboardNoteCardView(context, slot.slotId, slot.columnSpan)
         }
     }
@@ -914,7 +929,8 @@ class TimersAgendaCardView(
     context: Context,
     slotId: String,
     columnSpan: Int,
-    private val onTimerSummaryChanged: (String) -> Unit
+    private val onTimerSummaryChanged: (String) -> Unit,
+    private val onSoundCue: (OrbitSoundCue) -> Unit = {}
 ) : BaseOrbitCardView(context, slotId, columnSpan) {
 
     private val handler = Handler(Looper.getMainLooper())
@@ -945,6 +961,7 @@ class TimersAgendaCardView(
                 isTimerRunning = false
                 isTimerPaused = false
                 onTimerSummaryChanged("Timer complete")
+                onSoundCue(OrbitSoundCue.TIMER_COMPLETE)
                 renderTimerZone()
             }
         }
@@ -972,6 +989,7 @@ class TimersAgendaCardView(
         val plusButton = makeChipButton("+1m", heightDp = 32) {
             remainingSec += 60
             totalSec += 60
+            onSoundCue(OrbitSoundCue.TAP_SOFT)
             renderTimerZone()
         }
         val cancelButton = makeChipButton("✕", heightDp = 32) { stopTimer() }
@@ -1100,12 +1118,14 @@ class TimersAgendaCardView(
         remainingSec = totalSec
         isTimerRunning = true
         isTimerPaused = false
+        onSoundCue(OrbitSoundCue.TOGGLE_ON)
         renderTimerZone()
         handler.postDelayed(tickRunnable, 1_000L)
     }
 
     private fun togglePause() {
         isTimerPaused = !isTimerPaused
+        onSoundCue(if (isTimerPaused) OrbitSoundCue.TOGGLE_OFF else OrbitSoundCue.TOGGLE_ON)
         if (!isTimerPaused && isTimerRunning) {
             handler.removeCallbacks(tickRunnable)
             handler.postDelayed(tickRunnable, 1_000L)
@@ -1120,6 +1140,7 @@ class TimersAgendaCardView(
         isTimerRunning = false
         isTimerPaused = false
         remainingSec = 0
+        onSoundCue(OrbitSoundCue.TOGGLE_OFF)
         renderTimerZone()
         onTimerSummaryChanged("No active timers")
     }
@@ -1316,11 +1337,13 @@ class QuickControlsCardView(
     columnSpan: Int,
     private val onToggleMicMute: () -> Unit,
     private val onToggleNightDim: () -> Unit,
+    private val onToggleSoundEffects: () -> Unit,
     private val onCycleTier: () -> Unit,
     private val onSimulateWake: () -> Unit,
     private val onSwapWakePhrase: () -> Unit,
     private val onStepDriftNow: () -> Unit,
-    private val onOpenCustomize: () -> Unit
+    private val onOpenCustomize: () -> Unit,
+    private val onSoundCue: (OrbitSoundCue) -> Unit = {}
 ) : BaseOrbitCardView(context, slotId, columnSpan) {
 
     private val gridContainer = LinearLayout(context).apply {
@@ -1351,7 +1374,7 @@ class QuickControlsCardView(
     }
 
     private fun renderTiles(prefs: AmbientUiPreferences, isNightDimActive: Boolean, selected: Set<String>) {
-        val orderedIds = listOf("mic_mute", "night_dim", "tier_cycle", "simulate", "wake_swap", "step_drift")
+        val orderedIds = listOf("mic_mute", "night_dim", "sound_fx", "tier_cycle", "simulate", "wake_swap", "step_drift")
             .filter { it in selected }
         val cols = if (orderedIds.size > 4) 3 else 2
         val tileHeight = if (orderedIds.size > 4) 44 else 50
@@ -1381,24 +1404,45 @@ class QuickControlsCardView(
     private fun buildTile(id: String, prefs: AmbientUiPreferences, isNightDimActive: Boolean, heightDp: Int): TextView =
         when (id) {
             "mic_mute" -> if (prefs.isMicMuted) {
-                makeChipButton("Mic Muted", 0x26F87171, AmbientColors.STATE_CRITICAL, AmbientColors.STATE_CRITICAL, heightDp, onToggleMicMute)
+                makeChipButton("Mic Muted", 0x26F87171, AmbientColors.STATE_CRITICAL, AmbientColors.STATE_CRITICAL, heightDp) {
+                    onToggleMicMute()
+                    onSoundCue(OrbitSoundCue.TOGGLE_ON)
+                }
             } else {
-                makeChipButton("Mic Live", heightDp = heightDp, onClick = onToggleMicMute)
+                makeChipButton("Mic Live", heightDp = heightDp) {
+                    onToggleMicMute()
+                    onSoundCue(OrbitSoundCue.TOGGLE_OFF)
+                }
             }
             "night_dim" -> makeChipButton(
                 if (isNightDimActive) "Night Dim: ON" else "Normal Bright",
                 bgColor = if (isNightDimActive) prefs.accentPreset.surfaceTintArgb else AmbientColors.SURFACE_CHIP,
                 borderColor = if (isNightDimActive) ColorMath.withAlphaFraction(prefs.accentPreset.primaryArgb, 0.55f) else AmbientColors.BORDER_HAIRLINE_BASE,
-                heightDp = heightDp,
-                onClick = onToggleNightDim
-            )
+                heightDp = heightDp
+            ) {
+                onToggleNightDim()
+                onSoundCue(if (isNightDimActive) OrbitSoundCue.TOGGLE_OFF else OrbitSoundCue.TOGGLE_ON)
+            }
+            "sound_fx" -> makeChipButton(
+                if (prefs.soundEffectsEnabled) "Sound: ON" else "Sound: OFF",
+                bgColor = if (prefs.soundEffectsEnabled) prefs.accentPreset.surfaceTintArgb else AmbientColors.SURFACE_CHIP,
+                borderColor = if (prefs.soundEffectsEnabled) ColorMath.withAlphaFraction(prefs.accentPreset.primaryArgb, 0.55f) else AmbientColors.BORDER_HAIRLINE_BASE,
+                heightDp = heightDp
+            ) {
+                val turningOn = !prefs.soundEffectsEnabled
+                onToggleSoundEffects()
+                if (turningOn) onSoundCue(OrbitSoundCue.TOGGLE_ON)
+            }
             "tier_cycle" -> {
                 val tierText = when (prefs.preferredTier) {
                     PerformanceTier.TIER_0_ULTRA_LIGHT -> "Tier 0 • 15fps"
                     PerformanceTier.TIER_1_BALANCED -> "Tier 1 • 30fps"
                     PerformanceTier.TIER_2_HIGH_CRAFT -> "Tier 2 • 60fps"
                 }
-                makeChipButton(tierText, heightDp = heightDp, onClick = onCycleTier)
+                makeChipButton(tierText, heightDp = heightDp) {
+                    onCycleTier()
+                    onSoundCue(OrbitSoundCue.TAP_SOFT)
+                }
             }
             "simulate" -> makeChipButton(
                 "◈ Simulate",
@@ -1409,14 +1453,18 @@ class QuickControlsCardView(
             )
             "wake_swap" -> makeChipButton(
                 "“${prefs.activeWakePhrase}”",
-                heightDp = heightDp,
-                onClick = onSwapWakePhrase
-            )
+                heightDp = heightDp
+            ) {
+                onSwapWakePhrase()
+                onSoundCue(OrbitSoundCue.TAP_SOFT)
+            }
             else -> makeChipButton(
                 "Step Drift",
-                heightDp = heightDp,
-                onClick = onStepDriftNow
-            )
+                heightDp = heightDp
+            ) {
+                onStepDriftNow()
+                onSoundCue(OrbitSoundCue.TAP_SOFT)
+            }
         }
 }
 
@@ -1426,7 +1474,8 @@ class QuickControlsCardView(
 class SmartHomeTilesCardView(
     context: Context,
     slotId: String,
-    columnSpan: Int
+    columnSpan: Int,
+    private val onSoundCue: (OrbitSoundCue) -> Unit = {}
 ) : BaseOrbitCardView(context, slotId, columnSpan) {
 
     private val allCatalog = mapOf(
@@ -1488,6 +1537,7 @@ class SmartHomeTilesCardView(
                 ) {
                     val toggled = !item.isOn
                     states[key] = item.copy(isOn = toggled, stateLabel = if (toggled) "ON" else "OFF")
+                    onSoundCue(if (toggled) OrbitSoundCue.TOGGLE_ON else OrbitSoundCue.TOGGLE_OFF)
                     renderTiles()
                 }
                 row.addView(btn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
