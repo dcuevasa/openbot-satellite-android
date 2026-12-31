@@ -60,6 +60,17 @@ class AmbientPreferencesCodecTest {
     }
 
     @Test
+    fun micMuteRoundTripsViaModularControlValueMap() {
+        val base = AmbientUiPreferences(isMicMuted = false)
+        assertEquals("false", base.toControlValueMap()["isMicMuted"])
+        val muted = base.withControlValue("isMicMuted", "true")
+        assertTrue(muted.isMicMuted)
+        assertEquals("true", muted.toControlValueMap()["isMicMuted"])
+        val unmuted = muted.withControlValue("isMicMuted", "false")
+        assertFalse(unmuted.isMicMuted)
+    }
+
+    @Test
     fun cannotDisableLastRemainingCard() {
         var prefs = AmbientUiPreferences()
         val ids = prefs.deckItems.map { it.slot.slotId }

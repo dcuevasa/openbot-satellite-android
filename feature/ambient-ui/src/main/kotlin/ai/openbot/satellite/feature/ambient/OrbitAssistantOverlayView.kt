@@ -69,6 +69,7 @@ class OrbitAssistantOverlayView(
     private var lastFrameNanos = 0L
     private var animStartElapsedMs = 0L
     private var rmsLevel = 0.25f
+    private var useLiveMicRms = false
 
     private val frameTimestamps = LongArray(16)
     private var frameSampleCount = 0
@@ -172,6 +173,7 @@ class OrbitAssistantOverlayView(
             val chip = makePill(label) {
                 clearDemoTimers()
                 isDemoWalkthroughRunning = false
+                useLiveMicRms = false
                 if (st == OrbitAmbientState.IDLE || st == OrbitAmbientState.OFFLINE_DEGRADED) {
                     onManualStateSelected?.invoke(st)
                     hideToIdle()
@@ -263,6 +265,7 @@ class OrbitAssistantOverlayView(
     }
 
     fun setAudioRms(level: Float) {
+        useLiveMicRms = true
         rmsLevel = level.coerceIn(0f, 1f)
     }
 
@@ -321,6 +324,7 @@ class OrbitAssistantOverlayView(
     fun startDemoWalkthrough() {
         clearDemoTimers()
         isDemoWalkthroughRunning = true
+        useLiveMicRms = false
         demoStartedElapsedMs = SystemClock.elapsedRealtime()
 
         val prompt = "What’s on my afternoon schedule?"
@@ -367,6 +371,7 @@ class OrbitAssistantOverlayView(
         stopChoreographer()
         ambientState = OrbitAmbientState.IDLE
         isDemoWalkthroughRunning = false
+        useLiveMicRms = false
         measuredFps = 0f
         frameSampleCount = 0
         frameSampleHead = 0
@@ -406,8 +411,12 @@ class OrbitAssistantOverlayView(
     private fun computeEnvelope(elapsedSec: Float): Float = when (ambientState) {
         OrbitAmbientState.WAKE_DETECTED -> (elapsedSec / 0.18f).coerceIn(0f, 1f)
         OrbitAmbientState.LISTENING -> {
-            val synth = 0.42f + 0.36f * abs(sin(elapsedSec * 5.2f)) * (0.65f + 0.35f * sin(elapsedSec * 1.9f))
-            max(rmsLevel, synth).coerceIn(0.15f, 1f)
+            if (useLiveMicRms) {
+                (0.10f + rmsLevel * 0.90f).coerceIn(0.10f, 1f)
+            } else {
+                val synth = 0.42f + 0.36f * abs(sin(elapsedSec * 5.2f)) * (0.65f + 0.35f * sin(elapsedSec * 1.9f))
+                max(rmsLevel, synth).coerceIn(0.15f, 1f)
+            }
         }
         OrbitAmbientState.THINKING -> 0.50f
         OrbitAmbientState.SPEAKING, OrbitAmbientState.ANNOUNCING -> {

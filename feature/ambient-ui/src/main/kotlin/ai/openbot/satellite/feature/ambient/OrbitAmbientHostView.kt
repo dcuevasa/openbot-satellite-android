@@ -37,6 +37,7 @@ interface OrbitAmbientCallbacks {
     fun onOpenAdminEscapeHatch()
     fun onPreferencesPersisted(prefs: AmbientUiPreferences)
     fun onWakePhraseToggled()
+    fun onCancelActiveVoiceTurn() {}
 }
 
 /**
@@ -277,6 +278,7 @@ class OrbitAmbientHostView(
         }
         assistantOverlay.onUserDismissedOverlay = {
             soundEngine.play(OrbitSoundCue.VOICE_DISMISS)
+            callbacks.onCancelActiveVoiceTurn()
         }
         assistantOverlay.onRequestDismissToIdle = {
             currentState = OrbitAmbientState.IDLE
@@ -456,6 +458,19 @@ class OrbitAmbientHostView(
 
     fun dismissAssistantOverlayFromUser() {
         assistantOverlay.cancelAllAndReturnToIdle(fromUser = true)
+    }
+
+    fun setLiveVoiceRms(rms: Float) {
+        if (currentState == OrbitAmbientState.LISTENING) {
+            assistantOverlay.setAudioRms(rms)
+        }
+    }
+
+    fun recordVoiceTurnAnswer(prompt: String, answer: String, sourceLabel: String = "On-Device M3") {
+        lastAnswerFeed = LastAnswerFeed(prompt, answer, sourceLabel, System.currentTimeMillis())
+        bindAllCardsRuntime()
+        carousel.scrollToSlot(AmbientUiDefaults.SLOT_LAST_ANSWER, animate = true)
+        scheduleLastAnswerAutoReturn()
     }
 
     fun isDrawerOpen(): Boolean = customizationDrawer.isOpen()
@@ -826,7 +841,13 @@ class OrbitAmbientHostView(
             }
             val showWake = "wake" in prefs.visibleTopRailItems
             wakePill.visibility = if (showWake) View.VISIBLE else View.GONE
-            wakePill.text = "Orbit • “${prefs.activeWakePhrase}”"
+            if (prefs.isMicMuted) {
+                wakePill.text = "Orbit • Muted"
+                wakePill.setTextColor(AmbientColors.STATE_CRITICAL)
+            } else {
+                wakePill.text = "Orbit • “${prefs.activeWakePhrase}”"
+                wakePill.setTextColor(AmbientColors.TEXT_SECONDARY)
+            }
 
             val showAlerts = "alerts" in prefs.visibleTopRailItems
             val badgeMsg = if (showAlerts) {

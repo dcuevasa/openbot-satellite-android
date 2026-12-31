@@ -9,8 +9,10 @@ Checked: 2026-12-30.
 | Library / Project | License | Milestone | Role & Rationale |
 |---|---|---|---|
 | `k2-fsa/sherpa-onnx` | Apache-2.0 | M3 | Open-vocabulary streaming Zipformer `KeywordSpotter` (text-defined wake words without retraining), Silero VAD, optional local streaming STT & Piper/Kokoro TTS (`arm64-v8a` & `armeabi-v7a`). **Verify individual pre-trained model checkpoint cards before bundling.** |
-| `com.google.ai.edge.litert:litert` (or TFLite) | Apache-2.0 | M3 | Ultra-low-RAM INT8 runtime for `microWakeWord` (~50–70 KB `.tflite` models). |
-| `kahrendt/microWakeWord` & `esphome/micro-wake-word-models` | Apache-2.0 | M3 | Pre-trained wake-word `.tflite` + `.json` manifests (Open Home Foundation). |
+| `com.google.ai.edge.litert:litert:1.4.2` | Apache-2.0 | M3 *(Active)* | Ultra-low-RAM INT8 runtime for `microWakeWord` v2 (~34–60 KB `.tflite` models; `arm64-v8a` + `armeabi-v7a`). |
+| `kahrendt/microWakeWord` & `esphome/micro-wake-word-models` | Apache-2.0 | M3 *(Active)* | Bundled v2 wake-word & speech-gate models (`okay_nabu`, `hey_jarvis`, `vad` — Open Home Foundation). |
+| TensorFlow Lite Micro Frontend (`microfrontend/lib`) | Apache-2.0 | M3 *(Active)* | Fixed-point 40-channel mel spectrogram extractor compiled into `liborbit_microfrontend.so`. |
+| `mborgerding/kissfft` | BSD-3-Clause | M3 *(Active)* | Fixed-point FFT dependency used by TensorFlow Lite Micro Frontend. |
 | `com.squareup.okhttp3:okhttp` | Apache-2.0 | M4–M5 | WebSocket client (OpenBot Gateway, HA `/api/websocket`) and HTTP/SSE (OpenAI-compatible APIs). |
 | `org.jetbrains.kotlinx:kotlinx-serialization-json` | Apache-2.0 | M4–M5 | Lightweight reflection-free JSON parsing for Wyoming headers, HA WebSocket, and widget config (R8-friendly). |
 | `com.google.protobuf:protobuf-kotlin-lite` | BSD-3-Clause | M5 | Lite protobuf codegen for optional ESPHome Native API messages (`api.proto`). |

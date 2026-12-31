@@ -1,6 +1,7 @@
 package ai.openbot.satellite
 
 import ai.openbot.satellite.core.contracts.ActionControl
+import ai.openbot.satellite.core.contracts.AssistantSessionState
 import ai.openbot.satellite.core.contracts.CustomizationSectionDescriptor
 import ai.openbot.satellite.core.contracts.CustomizationSectionProvider
 import ai.openbot.satellite.core.contracts.InfoBannerControl
@@ -9,8 +10,10 @@ import ai.openbot.satellite.core.contracts.SelectOption
 import ai.openbot.satellite.core.contracts.SelectPresentation
 import ai.openbot.satellite.core.contracts.SingleSelectControl
 import ai.openbot.satellite.core.contracts.TextControl
+import ai.openbot.satellite.core.contracts.ToggleControl
 import ai.openbot.satellite.core.contracts.VisualTuningConfig
 import ai.openbot.satellite.core.contracts.WakeWordPolicy
+import ai.openbot.satellite.feature.voice.LocalTurnOutcome
 import ai.openbot.satellite.feature.ambient.AmbientPreferencesStore
 import ai.openbot.satellite.feature.ambient.AmbientUiPreferences
 import ai.openbot.satellite.feature.ambient.ApplianceHealthFeed
@@ -83,6 +86,39 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
         runOnUiThread { pushFeedsToAmbientUi() }
     }
 
+    private val voiceEventListener = object : VoiceServiceEventListener {
+        override fun onSessionStateChanged(state: AssistantSessionState, displayText: String?) {
+            runOnUiThread {
+                if (state == AssistantSessionState.WAKE_DETECTED) {
+                    ambientHostView.closeCustomizationDrawer()
+                }
+                ambientHostView.updateSessionState(state, displayText)
+            }
+        }
+
+        override fun onLiveRmsChanged(rms: Float) {
+            runOnUiThread {
+                ambientHostView.setLiveVoiceRms(rms)
+            }
+        }
+
+        override fun onTurnCompleted(outcome: LocalTurnOutcome) {
+            runOnUiThread {
+                ambientHostView.recordVoiceTurnAnswer(
+                    prompt = outcome.promptSummary,
+                    answer = outcome.replyText,
+                    sourceLabel = outcome.sourceLabel
+                )
+            }
+        }
+
+        override fun onTelemetryChanged(telemetry: VoicePipelineTelemetry) {
+            runOnUiThread {
+                pushFeedsToAmbientUi()
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -102,11 +138,34 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
         setContentView(buildRootLayout())
         applyImmersiveMode()
         pushFeedsToAmbientUi()
+        handleDebugInjectIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleDebugInjectIntent(intent)
+    }
+
+    private fun handleDebugInjectIntent(intent: Intent?) {
+        if (!BuildConfig.DEBUG || intent?.action != VoiceSatelliteService.ACTION_DEBUG_INJECT_WAV) {
+            return
+        }
+        val wavPath = intent.getStringExtra(VoiceSatelliteService.EXTRA_WAV_PATH) ?: return
+        runCatching {
+            startService(
+                Intent(this, VoiceSatelliteService::class.java).apply {
+                    action = VoiceSatelliteService.ACTION_DEBUG_INJECT_WAV
+                    putExtra(VoiceSatelliteService.EXTRA_WAV_PATH, wavPath)
+                }
+            )
+        }
     }
 
     override fun onStart() {
         super.onStart()
         VoiceSatelliteService.addStateListener(fgsStateListener)
+        VoiceSatelliteService.addVoiceEventListener(voiceEventListener)
         powerThermalMonitor.start()
         ambientHostView.onHostStart()
     }
@@ -134,6 +193,7 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
     override fun onStop() {
         ambientHostView.onHostStop()
         powerThermalMonitor.stop()
+        VoiceSatelliteService.removeVoiceEventListener(voiceEventListener)
         VoiceSatelliteService.removeStateListener(fgsStateListener)
         super.onStop()
     }
@@ -308,6 +368,16 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
         }
 
         val linkSuffix = lastBootReason?.let { "Boot:$it" } ?: "Standalone"
+        val voiceTelemetry = VoiceSatelliteService.telemetry
+        val voiceSummary = when {
+            prefs.isMicMuted || voiceTelemetry.isMicMuted -> "Mic Muted (OS Capture Off)"
+            voiceTelemetry.isAudioRecordActive && voiceTelemetry.isEngineLoaded ->
+                "Wake Live • ${voiceTelemetry.activeWakeWord.displayPhrase}"
+            voiceTelemetry.serviceState == ServiceRuntimeState.RUNNING_FOREGROUND ->
+                "FGS Live • Initializing"
+            else -> "${voiceTelemetry.serviceState.name} • $linkSuffix"
+        }
+
         val healthFeed = if (decision != null) {
             val snap = decision.snapshot
             ApplianceHealthFeed(
@@ -321,14 +391,16 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
                 effectiveTier = effectiveTier,
                 activeAlerts = decision.activeAlerts.map { it.name },
                 voiceFgsStatus = VoiceSatelliteService.runtimeState.name,
-                linkStatus = linkSuffix
+                linkStatus = linkSuffix,
+                voiceRuntimeSummary = voiceSummary
             )
         } else {
             ApplianceHealthFeed(
                 baseTier = prefs.preferredTier,
                 effectiveTier = effectiveTier,
                 voiceFgsStatus = VoiceSatelliteService.runtimeState.name,
-                linkStatus = linkSuffix
+                linkStatus = linkSuffix,
+                voiceRuntimeSummary = voiceSummary
             )
         }
 
@@ -349,8 +421,28 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
         object : CustomizationSectionProvider {
             override val sectionId: String = "hub_extensions"
 
-            override fun buildSection(currentValues: Map<String, String>): CustomizationSectionDescriptor =
-                CustomizationSectionDescriptor(
+            override fun buildSection(currentValues: Map<String, String>): CustomizationSectionDescriptor {
+                val t = VoiceSatelliteService.telemetry
+                val captureLabel = when {
+                    t.isMicMuted -> "Muted (AudioRecord released)"
+                    t.isAudioRecordActive -> "Active (16 kHz PCM16 • AEC ${if (t.isAecActive) "ON" else "OFF"})"
+                    else -> "Standby (${t.serviceState.name})"
+                }
+                val engineLabel = if (t.isEngineLoaded) {
+                    "${t.activeWakeWord.modelId}.tflite + ${if (t.isVadLoaded) "vad.tflite" else "no VAD"}"
+                } else {
+                    "Loading (${t.lastError ?: "pending"})"
+                }
+                val ttsLabel = if (t.isSystemTtsReady) "Android TTS ready" else "Offline caption/tone fallback"
+                val statusBody = buildString {
+                    append("• Capture: $captureLabel\n")
+                    append("• Wake Engine: $engineLabel\n")
+                    append("• Speech Output: $ttsLabel\n")
+                    append("• Detections: ${t.wakeDetectionsCount} • Last Prob: ${String.format(java.util.Locale.US, "%.2f", t.lastWakeProbability)}\n")
+                    append("• M4 OpenBot Gateway / M5 Home Assistant: Slot ready")
+                }
+
+                return CustomizationSectionDescriptor(
                     sectionId = sectionId,
                     tabLabel = "Hub & Voice",
                     headerTitle = "Hub, Voice & Extensions",
@@ -359,7 +451,7 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
                         SingleSelectControl(
                             key = "activeWakePhrase",
                             title = "Wake Phrase",
-                            subtitle = "Choose “Hey Jarvis” near Google Home speakers",
+                            subtitle = "Hot-reloads microWakeWord v2 model live",
                             options = listOf(
                                 SelectOption(
                                     WakeWordPolicy.DEFAULT_WAKE_WORD.displayPhrase,
@@ -373,6 +465,24 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
                             defaultOptionId = WakeWordPolicy.DEFAULT_WAKE_WORD.displayPhrase,
                             presentation = SelectPresentation.CHIPS
                         ),
+                        ToggleControl(
+                            key = "isMicMuted",
+                            title = "Microphone Mute",
+                            subtitle = "Halts AudioRecord capture at the OS level",
+                            defaultValue = false
+                        ),
+                        SingleSelectControl(
+                            key = "wakeSensitivity",
+                            title = "Wake Sensitivity",
+                            subtitle = "Cutoff paired with vad.tflite speech gate",
+                            options = listOf(
+                                SelectOption("strict", "Strict (0.98)"),
+                                SelectOption("balanced", "Balanced (0.97)"),
+                                SelectOption("high", "High (0.93)")
+                            ),
+                            defaultOptionId = "balanced",
+                            presentation = SelectPresentation.CHIPS
+                        ),
                         TextControl(
                             key = "roomLabel",
                             title = "Default Hub Room Name",
@@ -382,9 +492,16 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
                         ),
                         InfoBannerControl(
                             key = "module_pipeline_slots",
-                            title = "Extensible Module Slots",
-                            body = "• M3 Local Voice (microWakeWord v2 + VAD): Slot ready\n• M4 OpenBot Gateway (WSS / OpenAI): Slot ready\n• M5 Home Assistant (ESPHome / Wyoming): Optional plug-in",
-                            tone = InfoTone.ACCENT
+                            title = "Voice & Module Runtime",
+                            body = statusBody,
+                            tone = if (t.isMicMuted) InfoTone.WARNING else InfoTone.ACCENT
+                        ),
+                        ActionControl(
+                            key = "test_offline_tts",
+                            title = "Test Offline Voice Reply",
+                            subtitle = "Speaks local status (tap screen to interrupt)",
+                            buttonLabel = "▶ Speak",
+                            actionId = "test_offline_tts"
                         ),
                         ActionControl(
                             key = "open_kiosk_admin",
@@ -403,6 +520,7 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
                         )
                     )
                 )
+            }
 
             override fun onSettingChanged(key: String, newValue: String) {
                 ambientHostView.updatePreferenceFromExtension(key, newValue)
@@ -410,6 +528,10 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
 
             override fun onActionTriggered(actionId: String) {
                 when (actionId) {
+                    "test_offline_tts" -> {
+                        ambientHostView.closeCustomizationDrawer()
+                        VoiceSatelliteService.triggerOfflineTtsTest(ambientHostView.currentPreferences().roomLabel)
+                    }
                     "open_kiosk_admin" -> {
                         ambientHostView.closeCustomizationDrawer()
                         openAdminEscapeHatch()
@@ -423,6 +545,9 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
         }
 
     override fun onPreferencesPersisted(prefs: AmbientUiPreferences) {
+        VoiceSatelliteService.setActiveWakePhrase(prefs.activeWakePhrase)
+        VoiceSatelliteService.setMicMuted(prefs.isMicMuted)
+        VoiceSatelliteService.setWakeSensitivity(prefs.moduleSettings["wakeSensitivity"])
         applyBrightnessPolicy()
         pushFeedsToAmbientUi()
     }
@@ -435,6 +560,10 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
             WakeWordPolicy.DEFAULT_WAKE_WORD.displayPhrase
         }
         ambientHostView.updateWakePhrase(next)
+    }
+
+    override fun onCancelActiveVoiceTurn() {
+        VoiceSatelliteService.cancelActiveTurn()
     }
 
     private fun ensurePermissionsAndStartVoiceService(trigger: VoiceServiceStartTrigger) {

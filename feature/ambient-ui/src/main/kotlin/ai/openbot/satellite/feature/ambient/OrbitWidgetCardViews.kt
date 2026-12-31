@@ -1267,7 +1267,11 @@ class ApplianceHealthCardView(
             entries.add(Triple("VISUAL TIER", text, if (feed.isThermallyThrottled) AmbientColors.STATE_WARNING else AmbientColors.TEXT_PRIMARY))
         }
         if ("link" in visibleMetrics) {
-            val text = if (feed.voiceFgsStatus == "RUNNING_FOREGROUND") "FGS Live • ${feed.linkStatus}" else "${feed.voiceFgsStatus} • ${feed.linkStatus}"
+            val text = when {
+                feed.voiceRuntimeSummary.isNotBlank() -> feed.voiceRuntimeSummary
+                feed.voiceFgsStatus == "RUNNING_FOREGROUND" -> "FGS Live • ${feed.linkStatus}"
+                else -> "${feed.voiceFgsStatus} • ${feed.linkStatus}"
+            }
             entries.add(Triple("VOICE & LINK", text, AmbientColors.TEXT_PRIMARY))
         }
 

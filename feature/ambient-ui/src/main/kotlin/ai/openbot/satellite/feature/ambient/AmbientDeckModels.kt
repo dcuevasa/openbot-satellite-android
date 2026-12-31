@@ -288,6 +288,7 @@ data class AmbientUiPreferences(
         map["driftAmplitudeOverridePx"] = driftAmplitudeOverridePx.toString()
         map["roomLabel"] = roomLabel
         map["activeWakePhrase"] = activeWakePhrase
+        map["isMicMuted"] = isMicMuted.toString()
         map["showDemoTrigger"] = showDemoTrigger.toString()
         return map
     }
@@ -326,6 +327,7 @@ data class AmbientUiPreferences(
             "driftAmplitudeOverridePx" -> copy(driftAmplitudeOverridePx = value.toIntOrNull() ?: driftAmplitudeOverridePx)
             "roomLabel" -> copy(roomLabel = value.ifBlank { "ORBIT" })
             "activeWakePhrase" -> copy(activeWakePhrase = value.ifBlank { "Okay Nabu" })
+            "isMicMuted" -> copy(isMicMuted = value.toBooleanStrictOrNull() ?: isMicMuted)
             else -> copy(moduleSettings = moduleSettings + (key to value))
         }.normalized()
     }
@@ -424,7 +426,8 @@ data class ApplianceHealthFeed(
     val effectiveTier: PerformanceTier = PerformanceTier.TIER_1_BALANCED,
     val activeAlerts: List<String> = emptyList(),
     val voiceFgsStatus: String = "STOPPED",
-    val linkStatus: String = "Standalone"
+    val linkStatus: String = "Standalone",
+    val voiceRuntimeSummary: String = ""
 ) {
     val isThermallyThrottled: Boolean
         get() = effectiveTier.ordinal < baseTier.ordinal
