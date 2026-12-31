@@ -1,10 +1,23 @@
 package ai.openbot.satellite
 
-import ai.openbot.satellite.core.contracts.DisplayPanelType
-import ai.openbot.satellite.core.contracts.PerformanceTier
+import ai.openbot.satellite.core.contracts.ActionControl
+import ai.openbot.satellite.core.contracts.CustomizationSectionDescriptor
+import ai.openbot.satellite.core.contracts.CustomizationSectionProvider
+import ai.openbot.satellite.core.contracts.InfoBannerControl
+import ai.openbot.satellite.core.contracts.InfoTone
+import ai.openbot.satellite.core.contracts.SelectOption
+import ai.openbot.satellite.core.contracts.SelectPresentation
+import ai.openbot.satellite.core.contracts.SingleSelectControl
+import ai.openbot.satellite.core.contracts.TextControl
 import ai.openbot.satellite.core.contracts.VisualTuningConfig
 import ai.openbot.satellite.core.contracts.WakeWordPolicy
-import ai.openbot.satellite.feature.ambient.AmbientUiDefaults
+import ai.openbot.satellite.feature.ambient.AmbientPreferencesStore
+import ai.openbot.satellite.feature.ambient.AmbientUiPreferences
+import ai.openbot.satellite.feature.ambient.ApplianceHealthFeed
+import ai.openbot.satellite.feature.ambient.BurnInMitigationEngine
+import ai.openbot.satellite.feature.ambient.OrbitAmbientCallbacks
+import ai.openbot.satellite.feature.ambient.OrbitAmbientHostView
+import ai.openbot.satellite.feature.ambient.SetupReadinessFeed
 import ai.openbot.satellite.feature.kiosk.AdminPinCodec
 import ai.openbot.satellite.feature.kiosk.AdminPinGuard
 import ai.openbot.satellite.feature.kiosk.AndroidKioskController
@@ -24,60 +37,51 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
-import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
-import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
-import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import java.util.Locale
 
 /**
- * Milestone 1 OLED-first kiosk host (`minSdk 29`).
+ * Milestone 2 landscape OLED-first kiosk host (`minSdk 29`).
  *
- * Uses classic Android Views (zero Compose/WebView/Flutter runtime overhead) so
- * idle surfaces stay at 0 Hz event-driven redraws on dedicated 24/7 plugged-in mounts.
+ * Bridges Milestone 1 kiosk/thermal/FGS safety into the classic-Views
+ * [OrbitAmbientHostView] while keeping the top-left 120×120 dp 5-tap admin
+ * escape hotspot permanently anchored at root window coordinates.
  */
-class MainActivity : Activity() {
+class MainActivity : Activity(), OrbitAmbientCallbacks {
 
     private lateinit var kioskController: AndroidKioskController
     private lateinit var powerThermalMonitor: AppliancePowerThermalMonitor
-    private lateinit var contentContainer: LinearLayout
-    private lateinit var titleView: TextView
-    private lateinit var statusView: TextView
-    private lateinit var telemetryView: TextView
-    private lateinit var onboardingContainer: LinearLayout
-    private lateinit var grantMicButton: Button
+    private lateinit var preferencesStore: AmbientPreferencesStore
+    private lateinit var ambientHostView: OrbitAmbientHostView
 
     private val tapDetector = TapSequenceDetector(requiredTaps = 5, windowMs = 2_500L)
     private val adminPinGuard = AdminPinGuard(maxFailedAttempts = 5, cooldownMs = 30_000L)
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val longPressEscapeRunnable = Runnable { openAdminEscapeHatch() }
 
-    private val baseTier: PerformanceTier = PerformanceTier.TIER_1_BALANCED
     private var currentDecision: ThermalMitigationDecision? = null
     private var isActivityResumed = false
     private var permissionsRequestedThisSession = false
     private var lastBootReason: String? = null
+
+    private val fgsStateListener: (ServiceRuntimeState) -> Unit = { _ ->
+        runOnUiThread { pushFeedsToAmbientUi() }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -87,21 +91,24 @@ class MainActivity : Activity() {
             homeAliasComponent = ComponentName(this, KIOSK_HOME_LAUNCHER_ALIAS),
             deviceAdminComponent = ComponentName(this, KioskDeviceAdminReceiver::class.java)
         )
+        preferencesStore = AmbientPreferencesStore(this)
         powerThermalMonitor = AppliancePowerThermalMonitor(
             context = this,
-            baseTierProvider = { baseTier },
+            baseTierProvider = { ambientHostView.currentPreferences().preferredTier },
             onDecision = { decision -> handleThermalAndPowerUpdate(decision) }
         )
 
         configureOledWindow()
         setContentView(buildRootLayout())
         applyImmersiveMode()
-        renderStaticStatus()
+        pushFeedsToAmbientUi()
     }
 
     override fun onStart() {
         super.onStart()
+        VoiceSatelliteService.addStateListener(fgsStateListener)
         powerThermalMonitor.start()
+        ambientHostView.onHostStart()
     }
 
     override fun onResume() {
@@ -116,18 +123,18 @@ class MainActivity : Activity() {
 
         kioskController.applyLockTaskIfNeeded(this)
         ensurePermissionsAndStartVoiceService(VoiceServiceStartTrigger.ACTIVITY_ON_RESUME)
-        renderStaticStatus()
+        pushFeedsToAmbientUi()
     }
 
     override fun onPause() {
         isActivityResumed = false
-        mainHandler.removeCallbacks(longPressEscapeRunnable)
         super.onPause()
     }
 
     override fun onStop() {
-        mainHandler.removeCallbacks(longPressEscapeRunnable)
+        ambientHostView.onHostStop()
         powerThermalMonitor.stop()
+        VoiceSatelliteService.removeStateListener(fgsStateListener)
         super.onStop()
     }
 
@@ -135,6 +142,17 @@ class MainActivity : Activity() {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
             applyImmersiveMode()
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        when {
+            ambientHostView.isDrawerOpen() -> ambientHostView.closeCustomizationDrawer()
+            ambientHostView.isAssistantOverlayVisible() -> ambientHostView.updateSessionState(
+                ai.openbot.satellite.core.contracts.AssistantSessionState.IDLE
+            )
+            else -> super.onBackPressed()
         }
     }
 
@@ -146,7 +164,7 @@ class MainActivity : Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQUEST_CODE_PERMISSIONS) {
             ensurePermissionsAndStartVoiceService(VoiceServiceStartTrigger.PERMISSION_GRANTED_CALLBACK)
-            renderStaticStatus()
+            pushFeedsToAmbientUi()
         }
     }
 
@@ -156,11 +174,11 @@ class MainActivity : Activity() {
             if (!kioskController.isHomeRoleHeld()) {
                 Toast.makeText(
                     this,
-                    "Default Home role not granted. Use Admin > Open Default Home Settings on MIUI/HyperOS.",
+                    "Default Home role not granted. Use Admin > Open Default Home Settings if needed.",
                     Toast.LENGTH_LONG
                 ).show()
             }
-            renderStaticStatus()
+            pushFeedsToAmbientUi()
         }
     }
 
@@ -191,8 +209,7 @@ class MainActivity : Activity() {
     }
 
     private fun buildRootLayout(): View {
-        val basePad = dp(24)
-
+        val density = resources.displayMetrics.density
         val root = FrameLayout(this).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -201,57 +218,14 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.BLACK)
         }
 
-        contentContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(Color.BLACK)
-            setPadding(basePad, basePad, basePad, basePad)
-        }
+        ambientHostView = OrbitAmbientHostView(
+            context = this,
+            preferencesStore = preferencesStore,
+            callbacks = this
+        )
+        ambientHostView.registerCustomizationSection(buildHubExtensionsSectionProvider())
 
-        titleView = TextView(this).apply {
-            text = getString(R.string.app_name)
-            setTextColor(Color.parseColor("#E6EDF3"))
-            textSize = 30f
-            typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
-            gravity = Gravity.CENTER
-            setPadding(dp(16), dp(8), dp(16), dp(8))
-            setOnTouchListener { _, event -> handleTitleEscapeTouch(event) }
-        }
-
-        statusView = TextView(this).apply {
-            setTextColor(Color.parseColor("#8B949E"))
-            textSize = 13f
-            gravity = Gravity.CENTER
-            setPadding(0, dp(16), 0, 0)
-        }
-
-        telemetryView = TextView(this).apply {
-            setTextColor(Color.parseColor("#6E7681"))
-            textSize = 12f
-            gravity = Gravity.CENTER
-            setPadding(0, dp(12), 0, 0)
-        }
-
-        grantMicButton = buildActionButton("Grant Microphone Permission") {
-            requestMicrophonePermissionExplicitly()
-        }
-
-        onboardingContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(0, dp(24), 0, 0)
-            addView(grantMicButton)
-            addView(buildActionButton("Request Home Launcher Role") { requestHomeRole() })
-            addView(buildActionButton("Arm 24/7 Kiosk") { armKiosk() })
-            addView(buildActionButton("Battery Optimization") { requestIgnoreBatteryOptimizations() })
-            addView(buildActionButton("Admin & Escape Hatch") { openAdminEscapeHatch() })
-        }
-
-        contentContainer.addView(titleView)
-        contentContainer.addView(statusView)
-        contentContainer.addView(telemetryView)
-        contentContainer.addView(onboardingContainer)
-
+        // M1 safety hotspot anchored permanently at physical (0, 0) above all views.
         val escapeHotspot = View(this).apply {
             layoutParams = FrameLayout.LayoutParams(dp(120), dp(120), Gravity.TOP or Gravity.START)
             setBackgroundColor(Color.TRANSPARENT)
@@ -265,7 +239,7 @@ class MainActivity : Activity() {
         }
 
         root.addView(
-            contentContainer,
+            ambientHostView,
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -275,116 +249,194 @@ class MainActivity : Activity() {
 
         root.setOnApplyWindowInsetsListener { _, insets ->
             val cutout = insets.displayCutout
-            val safeLeft = cutout?.safeInsetLeft ?: 0
-            val safeTop = cutout?.safeInsetTop ?: 0
-            val safeRight = cutout?.safeInsetRight ?: 0
-            val safeBottom = cutout?.safeInsetBottom ?: 0
-            contentContainer.setPadding(
-                basePad + safeLeft,
-                basePad + safeTop,
-                basePad + safeRight,
-                basePad + safeBottom
+            val safeInsets = BurnInMitigationEngine.computeSafeInsets(
+                cutoutLeftPx = cutout?.safeInsetLeft ?: 0,
+                cutoutTopPx = cutout?.safeInsetTop ?: 0,
+                cutoutRightPx = cutout?.safeInsetRight ?: 0,
+                cutoutBottomPx = cutout?.safeInsetBottom ?: 0,
+                density = density
             )
+            ambientHostView.applySafeInsets(safeInsets)
             insets
         }
 
         return root
     }
 
-    private fun handleTitleEscapeTouch(event: MotionEvent): Boolean {
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                mainHandler.removeCallbacks(longPressEscapeRunnable)
-                mainHandler.postDelayed(longPressEscapeRunnable, ESCAPE_LONG_PRESS_MS)
-                return true
-            }
-            MotionEvent.ACTION_UP -> {
-                mainHandler.removeCallbacks(longPressEscapeRunnable)
-                if (tapDetector.registerTap(SystemClock.elapsedRealtime())) {
-                    openAdminEscapeHatch()
-                }
-                return true
-            }
-            MotionEvent.ACTION_CANCEL -> {
-                mainHandler.removeCallbacks(longPressEscapeRunnable)
-                return true
-            }
-        }
-        return false
-    }
-
-    private fun buildActionButton(label: String, onClick: () -> Unit): Button =
-        Button(this).apply {
-            text = label
-            isAllCaps = false
-            textSize = 13f
-            setTextColor(Color.parseColor("#C9D1D9"))
-            setBackgroundColor(Color.parseColor("#161B22"))
-            layoutParams = LinearLayout.LayoutParams(dp(260), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(8)
-            }
-            setOnClickListener { onClick() }
-        }
-
     private fun handleThermalAndPowerUpdate(decision: ThermalMitigationDecision) {
         currentDecision = decision
-        val params = window.attributes
-        val targetBrightness =
-            decision.screenBrightnessCap ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-        if (params.screenBrightness != targetBrightness) {
-            params.screenBrightness = targetBrightness
-            window.attributes = params
-        }
-        renderStaticStatus()
+        applyBrightnessPolicy()
+        pushFeedsToAmbientUi()
     }
 
-    private fun renderStaticStatus() {
+    private fun applyBrightnessPolicy() {
+        val thermalCap = currentDecision?.screenBrightnessCap
+        val ambientCap = ambientHostView.recommendedBrightnessCap()
+        val combinedCap = when {
+            thermalCap != null && ambientCap != null -> minOf(thermalCap, ambientCap)
+            thermalCap != null -> thermalCap
+            else -> ambientCap
+        }
+        val target = combinedCap ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        val params = window.attributes
+        if (params.screenBrightness != target) {
+            params.screenBrightness = target
+            window.attributes = params
+        }
+    }
+
+    private fun pushFeedsToAmbientUi() {
         val status = kioskController.currentStatus(isKeepScreenOnActive = true)
-        val effectiveTier = currentDecision?.effectiveTier ?: baseTier
-        val tuning = VisualTuningConfig.forTier(
-            tier = effectiveTier,
-            panelType = DisplayPanelType.OLED
-        )
-        val widgetSummary = AmbientUiDefaults.defaultSlots()
-            .joinToString(" • ") { it.kind.name.lowercase(Locale.US) }
-
-        val modeLabel = when {
-            status.isMaintenancePaused -> "Maintenance Paused"
-            status.isDeviceOwner -> "Device Owner LockTask (${status.lockTaskState.name})"
-            status.isKioskArmed && (status.isHomeRoleHeld || status.isHomeLauncherAliasEnabled) ->
-                "Soft Kiosk (ROLE_HOME)"
-            status.isKioskArmed -> "Soft Kiosk (Set Home Role)"
-            else -> "Setup Mode"
-        }
-
-        val wakeLabel = "${WakeWordPolicy.DEFAULT_WAKE_WORD.displayPhrase} (1-tap: ${WakeWordPolicy.GOOGLE_HOME_SAFE_ALTERNATIVE.displayPhrase}) + v2 VAD"
-        val bootSuffix = lastBootReason?.let { " • Last boot: $it" } ?: ""
-
-        statusView.text = buildString {
-            append("M1 • $modeLabel\n")
-            append("Voice FGS: ${VoiceSatelliteService.runtimeState.name}$bootSuffix\n")
-            append("OLED #000000 • ${tuning.tier.name} • idle ${tuning.idleFrameRateHz} Hz • active ${tuning.activeAnimationFps} fps\n")
-            append("Wake: $wakeLabel\n")
-            append("Primary: OpenBot Gateway • Widgets: $widgetSummary")
-        }
-
-        telemetryView.text = currentDecision?.let { decision ->
-            val snap = decision.snapshot
-            val tempText = String.format(Locale.US, "%.1f°C", snap.batteryTempCelsius)
-            val alertsText = if (decision.activeAlerts.isEmpty()) {
-                "Alerts: none"
-            } else {
-                "Alerts: ${decision.activeAlerts.joinToString(", ") { it.name }}"
-            }
-            "Power: ${snap.powerSource.name} (${snap.batteryPercent}%, $tempText) • Thermal: ${snap.effectiveThermalSeverity.name}\n" +
-                "Tier: ${decision.baseTier.name} -> ${decision.effectiveTier.name} • $alertsText"
-        } ?: "Power & thermal monitor initializing…"
-
         val hasMic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
-        grantMicButton.visibility = if (hasMic) View.GONE else View.VISIBLE
-        onboardingContainer.visibility =
-            if (!status.isKioskArmed || status.isMaintenancePaused || !hasMic) View.VISIBLE else View.GONE
+
+        ambientHostView.updateSetupReadiness(
+            SetupReadinessFeed(
+                hasMicPermission = hasMic,
+                isHomeRoleHeld = status.isHomeRoleHeld,
+                isKioskArmed = status.isKioskArmed,
+                isMaintenancePaused = status.isMaintenancePaused,
+                isBatteryOptimizationIgnored = status.isBatteryOptimizationIgnored,
+                isDeviceOwner = status.isDeviceOwner
+            )
+        )
+
+        val prefs = ambientHostView.currentPreferences()
+        val decision = currentDecision
+        val effectiveTier = if (decision != null && decision.effectiveTier.ordinal < prefs.preferredTier.ordinal) {
+            decision.effectiveTier
+        } else {
+            prefs.preferredTier
+        }
+
+        val linkSuffix = lastBootReason?.let { "Boot:$it" } ?: "Standalone"
+        val healthFeed = if (decision != null) {
+            val snap = decision.snapshot
+            ApplianceHealthFeed(
+                powerSourceLabel = snap.powerSource.name,
+                isPluggedIn = snap.isPluggedIn,
+                isCharging = snap.isCharging,
+                batteryPercent = snap.batteryPercent,
+                batteryTempCelsius = snap.batteryTempCelsius,
+                thermalSeverityLabel = snap.effectiveThermalSeverity.name,
+                baseTier = prefs.preferredTier,
+                effectiveTier = effectiveTier,
+                activeAlerts = decision.activeAlerts.map { it.name },
+                voiceFgsStatus = VoiceSatelliteService.runtimeState.name,
+                linkStatus = linkSuffix
+            )
+        } else {
+            ApplianceHealthFeed(
+                baseTier = prefs.preferredTier,
+                effectiveTier = effectiveTier,
+                voiceFgsStatus = VoiceSatelliteService.runtimeState.name,
+                linkStatus = linkSuffix
+            )
+        }
+
+        ambientHostView.applyVisualTuning(
+            VisualTuningConfig.forTier(tier = effectiveTier, panelType = prefs.panelType)
+        )
+        ambientHostView.updateApplianceHealth(healthFeed)
+    }
+
+    // OrbitAmbientCallbacks
+    override fun onGrantMicRequested() = requestMicrophonePermissionExplicitly()
+    override fun onRequestHomeRole() = requestHomeRole()
+    override fun onArmKioskRequested() = armKiosk()
+    override fun onBatteryOptimizationRequested() = requestIgnoreBatteryOptimizations()
+    override fun onOpenAdminEscapeHatch() = openAdminEscapeHatch()
+
+    private fun buildHubExtensionsSectionProvider(): CustomizationSectionProvider =
+        object : CustomizationSectionProvider {
+            override val sectionId: String = "hub_extensions"
+
+            override fun buildSection(currentValues: Map<String, String>): CustomizationSectionDescriptor =
+                CustomizationSectionDescriptor(
+                    sectionId = sectionId,
+                    tabLabel = "Hub & Voice",
+                    headerTitle = "Hub, Voice & Extensions",
+                    order = 30,
+                    controls = listOf(
+                        SingleSelectControl(
+                            key = "activeWakePhrase",
+                            title = "Wake Phrase",
+                            subtitle = "Choose “Hey Jarvis” near Google Home speakers",
+                            options = listOf(
+                                SelectOption(
+                                    WakeWordPolicy.DEFAULT_WAKE_WORD.displayPhrase,
+                                    WakeWordPolicy.DEFAULT_WAKE_WORD.displayPhrase
+                                ),
+                                SelectOption(
+                                    WakeWordPolicy.GOOGLE_HOME_SAFE_ALTERNATIVE.displayPhrase,
+                                    WakeWordPolicy.GOOGLE_HOME_SAFE_ALTERNATIVE.displayPhrase
+                                )
+                            ),
+                            defaultOptionId = WakeWordPolicy.DEFAULT_WAKE_WORD.displayPhrase,
+                            presentation = SelectPresentation.CHIPS
+                        ),
+                        TextControl(
+                            key = "roomLabel",
+                            title = "Default Hub Room Name",
+                            defaultValue = "ORBIT",
+                            placeholder = "Desk, Kitchen, Living...",
+                            quickPresets = listOf("ORBIT", "DESK HUB", "LIVING", "BEDROOM")
+                        ),
+                        InfoBannerControl(
+                            key = "module_pipeline_slots",
+                            title = "Extensible Module Slots",
+                            body = "• M3 Local Voice (microWakeWord v2 + VAD): Slot ready\n• M4 OpenBot Gateway (WSS / OpenAI): Slot ready\n• M5 Home Assistant (ESPHome / Wyoming): Optional plug-in",
+                            tone = InfoTone.ACCENT
+                        ),
+                        ActionControl(
+                            key = "open_kiosk_admin",
+                            title = "Kiosk & Device Controls",
+                            subtitle = "HOME role, PIN, battery & charge guide",
+                            buttonLabel = "Open Admin",
+                            actionId = "open_kiosk_admin"
+                        ),
+                        ActionControl(
+                            key = "reset_all_customizations",
+                            title = "Reset All Customizations",
+                            subtitle = "Restores default deck, theme, and module settings",
+                            buttonLabel = "Reset All",
+                            actionId = "reset_all_customizations",
+                            isDestructive = true
+                        )
+                    )
+                )
+
+            override fun onSettingChanged(key: String, newValue: String) {
+                ambientHostView.updatePreferenceFromExtension(key, newValue)
+            }
+
+            override fun onActionTriggered(actionId: String) {
+                when (actionId) {
+                    "open_kiosk_admin" -> {
+                        ambientHostView.closeCustomizationDrawer()
+                        openAdminEscapeHatch()
+                    }
+                    "reset_all_customizations" -> {
+                        ambientHostView.resetAllCustomizations()
+                        Toast.makeText(this@MainActivity, "Customizations reset to defaults.", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+
+    override fun onPreferencesPersisted(prefs: AmbientUiPreferences) {
+        applyBrightnessPolicy()
+        pushFeedsToAmbientUi()
+    }
+
+    override fun onWakePhraseToggled() {
+        val current = ambientHostView.currentPreferences().activeWakePhrase
+        val next = if (current == WakeWordPolicy.DEFAULT_WAKE_WORD.displayPhrase) {
+            WakeWordPolicy.GOOGLE_HOME_SAFE_ALTERNATIVE.displayPhrase
+        } else {
+            WakeWordPolicy.DEFAULT_WAKE_WORD.displayPhrase
+        }
+        ambientHostView.updateWakePhrase(next)
     }
 
     private fun ensurePermissionsAndStartVoiceService(trigger: VoiceServiceStartTrigger) {
@@ -409,7 +461,7 @@ class MainActivity : Activity() {
             runCatching {
                 startForegroundService(Intent(this, VoiceSatelliteService::class.java))
             }
-            window.decorView.post { renderStaticStatus() }
+            window.decorView.post { pushFeedsToAmbientUi() }
         }
     }
 
@@ -454,7 +506,7 @@ class MainActivity : Activity() {
         val roleIntent = kioskController.prepareHomeRoleRequestIntent()
         if (roleIntent == null) {
             Toast.makeText(this, "OpenBot Orbit already holds Default Home.", Toast.LENGTH_SHORT).show()
-            renderStaticStatus()
+            pushFeedsToAmbientUi()
             return
         }
         runCatching {
@@ -479,7 +531,7 @@ class MainActivity : Activity() {
         kioskController.applyLockTaskIfNeeded(this)
         applyImmersiveMode()
         ensurePermissionsAndStartVoiceService(VoiceServiceStartTrigger.USER_MANUAL_ACTION)
-        renderStaticStatus()
+        pushFeedsToAmbientUi()
     }
 
     private fun requestIgnoreBatteryOptimizations() {
@@ -565,7 +617,7 @@ class MainActivity : Activity() {
                     "Clear Admin PIN" -> {
                         kioskController.clearAdminPin()
                         Toast.makeText(this, "Admin PIN cleared.", Toast.LENGTH_SHORT).show()
-                        renderStaticStatus()
+                        pushFeedsToAmbientUi()
                     }
                     "Ignore Battery Optimizations" -> requestIgnoreBatteryOptimizations()
                     "View OEM 24/7 & 80% Charge Guide" -> showOemChecklistDialog()
@@ -583,7 +635,7 @@ class MainActivity : Activity() {
             }
         )
         showSystemBars()
-        renderStaticStatus()
+        pushFeedsToAmbientUi()
         runCatching { startActivity(Intent(Settings.ACTION_SETTINGS)) }
     }
 
@@ -606,7 +658,7 @@ class MainActivity : Activity() {
                 kioskController.setAdminPin(pin)
                 adminPinGuard.reset()
                 Toast.makeText(this, "Admin PIN saved.", Toast.LENGTH_SHORT).show()
-                renderStaticStatus()
+                pushFeedsToAmbientUi()
             }
             .setNegativeButton("Cancel", null)
             .show()
@@ -669,6 +721,5 @@ class MainActivity : Activity() {
         const val KIOSK_HOME_LAUNCHER_ALIAS = "ai.openbot.satellite.KioskHomeLauncherAlias"
         private const val REQUEST_CODE_PERMISSIONS = 2001
         private const val REQUEST_CODE_HOME_ROLE = 2002
-        private const val ESCAPE_LONG_PRESS_MS = 3_000L
     }
 }

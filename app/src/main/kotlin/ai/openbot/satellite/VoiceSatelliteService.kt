@@ -38,12 +38,12 @@ class VoiceSatelliteService : Service() {
         if (intent?.action == ACTION_STOP_SATELLITE) {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
-            runtimeState = ServiceRuntimeState.STOPPED
+            updateRuntimeState(ServiceRuntimeState.STOPPED)
             return START_NOT_STICKY
         }
 
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            runtimeState = ServiceRuntimeState.DEFERRED_NO_MIC_PERMISSION
+            updateRuntimeState(ServiceRuntimeState.DEFERRED_NO_MIC_PERMISSION)
             stopSelf()
             return START_NOT_STICKY
         }
@@ -59,10 +59,10 @@ class VoiceSatelliteService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
-            runtimeState = ServiceRuntimeState.RUNNING_FOREGROUND
+            updateRuntimeState(ServiceRuntimeState.RUNNING_FOREGROUND)
             START_STICKY
         } catch (_: RuntimeException) {
-            runtimeState = ServiceRuntimeState.DEFERRED_FOREGROUND_RESTRICTED
+            updateRuntimeState(ServiceRuntimeState.DEFERRED_FOREGROUND_RESTRICTED)
             stopSelf()
             START_NOT_STICKY
         }
@@ -70,7 +70,7 @@ class VoiceSatelliteService : Service() {
 
     override fun onDestroy() {
         if (runtimeState == ServiceRuntimeState.RUNNING_FOREGROUND) {
-            runtimeState = ServiceRuntimeState.STOPPED
+            updateRuntimeState(ServiceRuntimeState.STOPPED)
         }
         super.onDestroy()
     }
@@ -103,6 +103,24 @@ class VoiceSatelliteService : Service() {
         @Volatile
         var runtimeState: ServiceRuntimeState = ServiceRuntimeState.STOPPED
             private set
+
+        private val stateListeners = java.util.concurrent.CopyOnWriteArraySet<(ServiceRuntimeState) -> Unit>()
+
+        fun addStateListener(listener: (ServiceRuntimeState) -> Unit) {
+            stateListeners.add(listener)
+        }
+
+        fun removeStateListener(listener: (ServiceRuntimeState) -> Unit) {
+            stateListeners.remove(listener)
+        }
+
+        private fun updateRuntimeState(next: ServiceRuntimeState) {
+            if (runtimeState == next) return
+            runtimeState = next
+            for (listener in stateListeners) {
+                listener(next)
+            }
+        }
 
         fun isRunning(): Boolean = runtimeState == ServiceRuntimeState.RUNNING_FOREGROUND
     }
