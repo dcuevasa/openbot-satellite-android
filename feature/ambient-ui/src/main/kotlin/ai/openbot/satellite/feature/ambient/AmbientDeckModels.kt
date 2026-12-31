@@ -2,6 +2,8 @@ package ai.openbot.satellite.feature.ambient
 
 import ai.openbot.satellite.core.contracts.AmbientWidgetKind
 import ai.openbot.satellite.core.contracts.DisplayPanelType
+import ai.openbot.satellite.core.contracts.GatewayLinkState
+import ai.openbot.satellite.core.contracts.GatewayPinboardPayload
 import ai.openbot.satellite.core.contracts.PerformanceTier
 import ai.openbot.satellite.core.contracts.WidgetSlotConfig
 import android.content.Context
@@ -52,6 +54,9 @@ data class OrbitWidgetRuntimeSnapshot(
     val setupFeed: SetupReadinessFeed = SetupReadinessFeed(),
     val healthFeed: ApplianceHealthFeed = ApplianceHealthFeed(),
     val weatherFeed: WeatherFeed = WeatherFeed(),
+    val agendaFeed: List<AgendaItemFeed> = emptyList(),
+    val hasLiveAgendaFeed: Boolean = false,
+    val pinboardOverrides: Map<String, GatewayPinboardPayload> = emptyMap(),
     val lastAnswerFeed: LastAnswerFeed = LastAnswerFeed(),
     val activeTimerSummary: String = "No active timers",
     val isNightDimActive: Boolean = false,
@@ -333,7 +338,7 @@ data class AmbientUiPreferences(
     }
 
     companion object {
-        val DEFAULT_TOP_RAIL_ITEMS: Set<String> = setOf("wake", "simulate", "alerts")
+        val DEFAULT_TOP_RAIL_ITEMS: Set<String> = setOf("wake", "hub", "simulate", "alerts")
         val DEFAULT_SOUND_CATEGORIES: Set<String> = OrbitSoundCategory.entries.map { it.id }.toSet()
     }
 }
@@ -427,7 +432,9 @@ data class ApplianceHealthFeed(
     val activeAlerts: List<String> = emptyList(),
     val voiceFgsStatus: String = "STOPPED",
     val linkStatus: String = "Standalone",
-    val voiceRuntimeSummary: String = ""
+    val voiceRuntimeSummary: String = "",
+    val gatewayLinkState: GatewayLinkState = GatewayLinkState.DISABLED_LOCAL_ONLY,
+    val gatewayStatusLabel: String = "Local M3"
 ) {
     val isThermallyThrottled: Boolean
         get() = effectiveTier.ordinal < baseTier.ordinal
@@ -657,6 +664,7 @@ object AmbientPreferencesCodec {
         val n = prefs.normalized()
         return buildString {
             append('{')
+            append("\"prefsSchemaVersion\":2,")
             append("\"preferredTier\":").append(MiniJson.escape(n.preferredTier.name)).append(',')
             append("\"autoTierEnabled\":").append(n.autoTierEnabled).append(',')
             append("\"panelType\":").append(MiniJson.escape(n.panelType.name)).append(',')
@@ -756,13 +764,22 @@ object AmbientPreferencesCodec {
             } else {
                 AmbientUiPreferences.DEFAULT_SOUND_CATEGORIES
             }
+            val schemaVer = (map["prefsSchemaVersion"] as? Number)?.toInt() ?: 1
             val rawRail = map["visibleTopRailItems"] as? List<Any?>
             val railItems = if (rawRail != null) {
-                rawRail.mapNotNull { it as? String }.toSet()
+                rawRail.mapNotNull { it as? String }.toMutableSet().apply {
+                    if (schemaVer < 2) add("hub")
+                }
             } else {
                 AmbientUiPreferences.DEFAULT_TOP_RAIL_ITEMS.toMutableSet().apply {
                     if (showDemo) add("simulate") else remove("simulate")
                 }
+            }
+            val rawSoundThemeId = map["soundTheme"] as? String
+            val migratedSoundTheme = if (schemaVer < 2 && (rawSoundThemeId == null || rawSoundThemeId == OrbitSoundTheme.ORBIT_GLASS.id)) {
+                OrbitSoundTheme.KENNEY_INTERFACE
+            } else {
+                OrbitSoundTheme.fromId(rawSoundThemeId)
             }
 
             val rawModuleSettings = map["moduleSettings"] as? Map<String, Any?>
@@ -784,7 +801,7 @@ object AmbientPreferencesCodec {
                 nightDimPolicy = NightDimPolicy.fromId(map["nightDimPolicy"] as? String),
                 warmAmberNightNumerals = (map["warmAmberNightNumerals"] as? Boolean) ?: false,
                 soundEffectsEnabled = (map["soundEffectsEnabled"] as? Boolean) ?: true,
-                soundTheme = OrbitSoundTheme.fromId(map["soundTheme"] as? String),
+                soundTheme = migratedSoundTheme,
                 soundVolumePercent = (map["soundVolumePercent"] as? Number)?.toInt() ?: 60,
                 soundCategories = soundCats,
                 nightSoundPolicy = NightSoundPolicy.fromId(map["nightSoundPolicy"] as? String),

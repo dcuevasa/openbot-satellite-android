@@ -31,7 +31,7 @@ class OrbitSoundSynthesizerTest {
     @Test
     fun allThemeAndCueClipsAreNonSilentNonClippingAndClickFree() {
         var count = 0
-        for (theme in OrbitSoundTheme.entries) {
+        for (theme in OrbitSoundTheme.entries.filter { it.source == SoundPackSource.PROCEDURAL_SYNTH }) {
             for (cue in OrbitSoundCue.entries) {
                 val samples = OrbitSoundSynthesizer.synthesizePcm16(theme, cue)
                 assertTrue("$theme/$cue too short: ${samples.size}", samples.size > 1_000)

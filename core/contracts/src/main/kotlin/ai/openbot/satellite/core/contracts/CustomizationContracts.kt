@@ -126,7 +126,8 @@ data class TextControl(
     val placeholder: String = "",
     val maxLength: Int = 40,
     val quickPresets: List<String> = emptyList(),
-    override val visibilityRule: SettingVisibilityRule? = null
+    override val visibilityRule: SettingVisibilityRule? = null,
+    val isSecret: Boolean = false
 ) : SettingControlDescriptor {
     init {
         require(maxLength > 0) { "TextControl maxLength must be positive." }

@@ -4,23 +4,35 @@ import ai.openbot.satellite.core.contracts.ActionControl
 import ai.openbot.satellite.core.contracts.AssistantSessionState
 import ai.openbot.satellite.core.contracts.CustomizationSectionDescriptor
 import ai.openbot.satellite.core.contracts.CustomizationSectionProvider
+import ai.openbot.satellite.core.contracts.GatewayLinkState
+import ai.openbot.satellite.core.contracts.GatewayPinboardPayload
 import ai.openbot.satellite.core.contracts.InfoBannerControl
 import ai.openbot.satellite.core.contracts.InfoTone
 import ai.openbot.satellite.core.contracts.SelectOption
 import ai.openbot.satellite.core.contracts.SelectPresentation
+import ai.openbot.satellite.core.contracts.SettingVisibilityRule
 import ai.openbot.satellite.core.contracts.SingleSelectControl
 import ai.openbot.satellite.core.contracts.TextControl
 import ai.openbot.satellite.core.contracts.ToggleControl
 import ai.openbot.satellite.core.contracts.VisualTuningConfig
 import ai.openbot.satellite.core.contracts.WakeWordPolicy
+import ai.openbot.satellite.feature.voice.LocalTier0ActionKind
 import ai.openbot.satellite.feature.voice.LocalTurnOutcome
+import ai.openbot.satellite.feature.ambient.AgendaItemFeed
 import ai.openbot.satellite.feature.ambient.AmbientPreferencesStore
 import ai.openbot.satellite.feature.ambient.AmbientUiPreferences
 import ai.openbot.satellite.feature.ambient.ApplianceHealthFeed
 import ai.openbot.satellite.feature.ambient.BurnInMitigationEngine
+import ai.openbot.satellite.feature.ambient.NightDimPolicy
 import ai.openbot.satellite.feature.ambient.OrbitAmbientCallbacks
 import ai.openbot.satellite.feature.ambient.OrbitAmbientHostView
 import ai.openbot.satellite.feature.ambient.SetupReadinessFeed
+import ai.openbot.satellite.feature.ambient.WeatherFeed
+import ai.openbot.satellite.feature.openbot.HubBackendMode
+import ai.openbot.satellite.feature.openbot.HubBackendSettings
+import ai.openbot.satellite.feature.openbot.HubSettingKeys
+import ai.openbot.satellite.feature.openbot.SecretKeys
+import ai.openbot.satellite.feature.openbot.StageOverrideChoice
 import ai.openbot.satellite.feature.kiosk.AdminPinCodec
 import ai.openbot.satellite.feature.kiosk.AdminPinGuard
 import ai.openbot.satellite.feature.kiosk.AndroidKioskController
@@ -114,7 +126,34 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
 
         override fun onTelemetryChanged(telemetry: VoicePipelineTelemetry) {
             runOnUiThread {
+                if (telemetry.hubLinkState == GatewayLinkState.OFFLINE_DEGRADED) {
+                    ambientHostView.markFeedsCachedOnOffline()
+                }
                 pushFeedsToAmbientUi()
+            }
+        }
+
+        override fun onWeatherWidgetPushed(feed: WeatherFeed) {
+            runOnUiThread { ambientHostView.updateWeatherFeed(feed) }
+        }
+
+        override fun onAgendaWidgetPushed(items: List<AgendaItemFeed>) {
+            runOnUiThread { ambientHostView.updateAgendaFeed(items) }
+        }
+
+        override fun onPinboardWidgetPushed(payload: GatewayPinboardPayload) {
+            runOnUiThread { ambientHostView.updatePinboardFeed(payload) }
+        }
+
+        override fun onTier0ActionRequested(outcome: LocalTurnOutcome) {
+            runOnUiThread {
+                when (outcome.actionKind) {
+                    LocalTier0ActionKind.MUTE_MIC -> ambientHostView.updatePreferenceFromExtension("isMicMuted", "true")
+                    LocalTier0ActionKind.DIM_SCREEN -> ambientHostView.updatePreferenceFromExtension("nightDimPolicy", NightDimPolicy.ALWAYS_DIM.id)
+                    LocalTier0ActionKind.SET_TIMER -> outcome.timerDurationSec?.let { ambientHostView.triggerTier0Timer(it) }
+                    LocalTier0ActionKind.CANCEL_TIMER -> ambientHostView.cancelTier0Timer()
+                    else -> Unit
+                }
             }
         }
     }
@@ -392,7 +431,9 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
                 activeAlerts = decision.activeAlerts.map { it.name },
                 voiceFgsStatus = VoiceSatelliteService.runtimeState.name,
                 linkStatus = linkSuffix,
-                voiceRuntimeSummary = voiceSummary
+                voiceRuntimeSummary = voiceSummary,
+                gatewayLinkState = voiceTelemetry.hubLinkState,
+                gatewayStatusLabel = voiceTelemetry.hubStatusLabel
             )
         } else {
             ApplianceHealthFeed(
@@ -400,7 +441,9 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
                 effectiveTier = effectiveTier,
                 voiceFgsStatus = VoiceSatelliteService.runtimeState.name,
                 linkStatus = linkSuffix,
-                voiceRuntimeSummary = voiceSummary
+                voiceRuntimeSummary = voiceSummary,
+                gatewayLinkState = voiceTelemetry.hubLinkState,
+                gatewayStatusLabel = voiceTelemetry.hubStatusLabel
             )
         }
 
@@ -423,6 +466,14 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
 
             override fun buildSection(currentValues: Map<String, String>): CustomizationSectionDescriptor {
                 val t = VoiceSatelliteService.telemetry
+                val effectiveValues = currentValues.toMutableMap().apply {
+                    putIfAbsent(HubSettingKeys.BACKEND_MODE, HubBackendMode.DEFAULT.id)
+                    put(SecretKeys.GATEWAY_TOKEN, VoiceSatelliteService.maskedSecret(SecretKeys.GATEWAY_TOKEN))
+                    put(SecretKeys.OPENAI_API_KEY, VoiceSatelliteService.maskedSecret(SecretKeys.OPENAI_API_KEY))
+                    put(SecretKeys.STT_API_KEY, VoiceSatelliteService.maskedSecret(SecretKeys.STT_API_KEY))
+                    put(SecretKeys.LLM_API_KEY, VoiceSatelliteService.maskedSecret(SecretKeys.LLM_API_KEY))
+                    put(SecretKeys.TTS_API_KEY, VoiceSatelliteService.maskedSecret(SecretKeys.TTS_API_KEY))
+                }
                 val captureLabel = when {
                     t.isMicMuted -> "Muted (AudioRecord released)"
                     t.isAudioRecordActive -> "Active (16 kHz PCM16 • AEC ${if (t.isAecActive) "ON" else "OFF"})"
@@ -434,20 +485,220 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
                     "Loading (${t.lastError ?: "pending"})"
                 }
                 val ttsLabel = if (t.isSystemTtsReady) "Android TTS ready" else "Offline caption/tone fallback"
-                val statusBody = buildString {
-                    append("• Capture: $captureLabel\n")
-                    append("• Wake Engine: $engineLabel\n")
-                    append("• Speech Output: $ttsLabel\n")
-                    append("• Detections: ${t.wakeDetectionsCount} • Last Prob: ${String.format(java.util.Locale.US, "%.2f", t.lastWakeProbability)}\n")
-                    append("• M4 OpenBot Gateway / M5 Home Assistant: Slot ready")
+                val statusTone = when (t.hubLinkState) {
+                    GatewayLinkState.AUTH_ERROR -> InfoTone.CRITICAL
+                    GatewayLinkState.OFFLINE_DEGRADED, GatewayLinkState.RECONNECTING_BACKOFF -> InfoTone.WARNING
+                    else -> if (t.isMicMuted) InfoTone.WARNING else InfoTone.ACCENT
                 }
+                val statusBody = buildString {
+                    append("• Hub Link: ${t.hubStatusLabel}")
+                    if (!t.hubDetail.isNullOrBlank()) append(" (${t.hubDetail})")
+                    append("\n• Routing: ${t.hubBackendSummary}")
+                    if (!t.hubLastTestSummary.isNullOrBlank()) {
+                        append("\n• Last Probe: ${t.hubLastTestSummary}")
+                    }
+                    append("\n• Capture: $captureLabel")
+                    append("\n• Wake Engine: $engineLabel")
+                    append("\n• Offline TTS: $ttsLabel")
+                    append("\n• Detections: ${t.wakeDetectionsCount} • Last Prob: ${String.format(java.util.Locale.US, "%.2f", t.lastWakeProbability)}")
+                }
+
+                val stageOptions = StageOverrideChoice.entries.map { SelectOption(it.id, it.label) }
+                val notOfflineRule = SettingVisibilityRule(HubSettingKeys.BACKEND_MODE, notEqualsValue = HubBackendMode.OFFLINE_LOCAL.id)
+                val overridesOnRule = SettingVisibilityRule(HubSettingKeys.PER_STAGE_OVERRIDES_ENABLED, equalsValue = "true")
 
                 return CustomizationSectionDescriptor(
                     sectionId = sectionId,
                     tabLabel = "Hub & Voice",
-                    headerTitle = "Hub, Voice & Extensions",
+                    headerTitle = "Hub, Voice & OpenBot Gateway",
                     order = 30,
                     controls = listOf(
+                        InfoBannerControl(
+                            key = "module_pipeline_slots",
+                            title = "Live Hub & Voice Runtime",
+                            body = statusBody,
+                            tone = statusTone
+                        ),
+                        ActionControl(
+                            key = "test_hub_connection",
+                            title = "Test Connection",
+                            subtitle = "Probes Gateway WS & OpenAI /v1/models (scrubbed)",
+                            buttonLabel = "⚡ Test",
+                            actionId = "test_hub_connection"
+                        ),
+                        SingleSelectControl(
+                            key = HubSettingKeys.BACKEND_MODE,
+                            title = "Primary Backend Mode",
+                            subtitle = "M4 standalone OpenBot Gateway or OpenAI-compatible API",
+                            options = HubBackendMode.entries.map { SelectOption(it.id, it.label) },
+                            defaultOptionId = HubBackendMode.DEFAULT.id,
+                            presentation = SelectPresentation.CHIPS
+                        ),
+                        TextControl(
+                            key = HubSettingKeys.GATEWAY_WS_URL,
+                            title = "OpenBot Gateway WebSocket URL",
+                            defaultValue = "",
+                            placeholder = "wss://openbot.tailnet.ts.net/ws/satellite",
+                            maxLength = 160,
+                            visibilityRule = SettingVisibilityRule(HubSettingKeys.BACKEND_MODE, equalsValue = HubBackendMode.OPENBOT_GATEWAY.id)
+                        ),
+                        TextControl(
+                            key = SecretKeys.GATEWAY_TOKEN,
+                            title = "Gateway Auth Token (Keystore)",
+                            defaultValue = VoiceSatelliteService.maskedSecret(SecretKeys.GATEWAY_TOKEN),
+                            placeholder = "Bearer token (AES-256-GCM)",
+                            maxLength = 256,
+                            isSecret = true,
+                            visibilityRule = SettingVisibilityRule(HubSettingKeys.BACKEND_MODE, equalsValue = HubBackendMode.OPENBOT_GATEWAY.id)
+                        ),
+                        TextControl(
+                            key = HubSettingKeys.DEVICE_ID,
+                            title = "Satellite Device ID",
+                            defaultValue = HubBackendSettings.DEFAULT_DEVICE_ID,
+                            placeholder = "kitchen-oled",
+                            maxLength = 64,
+                            visibilityRule = SettingVisibilityRule(HubSettingKeys.BACKEND_MODE, equalsValue = HubBackendMode.OPENBOT_GATEWAY.id)
+                        ),
+                        TextControl(
+                            key = HubSettingKeys.OPENAI_BASE_URL,
+                            title = "OpenAI-Compatible Base URL",
+                            defaultValue = "",
+                            placeholder = "https://api.openai.com/v1",
+                            maxLength = 160,
+                            visibilityRule = notOfflineRule
+                        ),
+                        TextControl(
+                            key = SecretKeys.OPENAI_API_KEY,
+                            title = "OpenAI API Key (Keystore)",
+                            defaultValue = VoiceSatelliteService.maskedSecret(SecretKeys.OPENAI_API_KEY),
+                            placeholder = "API key (AES-256-GCM)",
+                            maxLength = 256,
+                            isSecret = true,
+                            visibilityRule = notOfflineRule
+                        ),
+                        TextControl(
+                            key = HubSettingKeys.LLM_MODEL,
+                            title = "LLM Model",
+                            defaultValue = HubBackendSettings.DEFAULT_LLM_MODEL,
+                            placeholder = "gpt-4o-mini",
+                            maxLength = 80,
+                            quickPresets = listOf("gpt-4o-mini", "gpt-4.1-mini", "gpt-4o"),
+                            visibilityRule = notOfflineRule
+                        ),
+                        TextControl(
+                            key = HubSettingKeys.SYSTEM_PROMPT,
+                            title = "System Prompt",
+                            defaultValue = HubBackendSettings.DEFAULT_SYSTEM_PROMPT,
+                            placeholder = "Concise voice assistant prompt",
+                            maxLength = 240,
+                            visibilityRule = notOfflineRule
+                        ),
+                        TextControl(
+                            key = HubSettingKeys.STT_MODEL,
+                            title = "STT Model",
+                            defaultValue = HubBackendSettings.DEFAULT_STT_MODEL,
+                            placeholder = "whisper-1",
+                            maxLength = 64,
+                            visibilityRule = notOfflineRule
+                        ),
+                        TextControl(
+                            key = HubSettingKeys.TTS_MODEL,
+                            title = "TTS Model",
+                            defaultValue = HubBackendSettings.DEFAULT_TTS_MODEL,
+                            placeholder = "tts-1",
+                            maxLength = 64,
+                            visibilityRule = notOfflineRule
+                        ),
+                        TextControl(
+                            key = HubSettingKeys.TTS_VOICE,
+                            title = "TTS Voice",
+                            defaultValue = HubBackendSettings.DEFAULT_TTS_VOICE,
+                            placeholder = "alloy",
+                            maxLength = 40,
+                            quickPresets = listOf("alloy", "nova", "verse", "echo"),
+                            visibilityRule = notOfflineRule
+                        ),
+                        ToggleControl(
+                            key = HubSettingKeys.PER_STAGE_OVERRIDES_ENABLED,
+                            title = "Per-Stage Endpoint Overrides",
+                            subtitle = "Configure STT, LLM, and TTS backends independently",
+                            defaultValue = false
+                        ),
+                        SingleSelectControl(
+                            key = HubSettingKeys.STT_STAGE,
+                            title = "STT Stage Route",
+                            options = stageOptions,
+                            defaultOptionId = StageOverrideChoice.AUTO.id,
+                            presentation = SelectPresentation.CHIPS,
+                            visibilityRule = overridesOnRule
+                        ),
+                        TextControl(
+                            key = HubSettingKeys.STT_BASE_URL_OVERRIDE,
+                            title = "STT Base URL Override",
+                            defaultValue = "",
+                            placeholder = "Optional /v1 base URL",
+                            maxLength = 160,
+                            visibilityRule = overridesOnRule
+                        ),
+                        TextControl(
+                            key = SecretKeys.STT_API_KEY,
+                            title = "STT API Key Override (Keystore)",
+                            defaultValue = VoiceSatelliteService.maskedSecret(SecretKeys.STT_API_KEY),
+                            placeholder = "Optional override key",
+                            maxLength = 256,
+                            isSecret = true,
+                            visibilityRule = overridesOnRule
+                        ),
+                        SingleSelectControl(
+                            key = HubSettingKeys.LLM_STAGE,
+                            title = "LLM Stage Route",
+                            options = stageOptions,
+                            defaultOptionId = StageOverrideChoice.AUTO.id,
+                            presentation = SelectPresentation.CHIPS,
+                            visibilityRule = overridesOnRule
+                        ),
+                        TextControl(
+                            key = HubSettingKeys.LLM_BASE_URL_OVERRIDE,
+                            title = "LLM Base URL Override",
+                            defaultValue = "",
+                            placeholder = "Optional /v1 base URL",
+                            maxLength = 160,
+                            visibilityRule = overridesOnRule
+                        ),
+                        TextControl(
+                            key = SecretKeys.LLM_API_KEY,
+                            title = "LLM API Key Override (Keystore)",
+                            defaultValue = VoiceSatelliteService.maskedSecret(SecretKeys.LLM_API_KEY),
+                            placeholder = "Optional override key",
+                            maxLength = 256,
+                            isSecret = true,
+                            visibilityRule = overridesOnRule
+                        ),
+                        SingleSelectControl(
+                            key = HubSettingKeys.TTS_STAGE,
+                            title = "TTS Stage Route",
+                            options = stageOptions,
+                            defaultOptionId = StageOverrideChoice.AUTO.id,
+                            presentation = SelectPresentation.CHIPS,
+                            visibilityRule = overridesOnRule
+                        ),
+                        TextControl(
+                            key = HubSettingKeys.TTS_BASE_URL_OVERRIDE,
+                            title = "TTS Base URL Override",
+                            defaultValue = "",
+                            placeholder = "Optional /v1 base URL",
+                            maxLength = 160,
+                            visibilityRule = overridesOnRule
+                        ),
+                        TextControl(
+                            key = SecretKeys.TTS_API_KEY,
+                            title = "TTS API Key Override (Keystore)",
+                            defaultValue = VoiceSatelliteService.maskedSecret(SecretKeys.TTS_API_KEY),
+                            placeholder = "Optional override key",
+                            maxLength = 256,
+                            isSecret = true,
+                            visibilityRule = overridesOnRule
+                        ),
                         SingleSelectControl(
                             key = "activeWakePhrase",
                             title = "Wake Phrase",
@@ -490,12 +741,6 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
                             placeholder = "Desk, Kitchen, Living...",
                             quickPresets = listOf("ORBIT", "DESK HUB", "LIVING", "BEDROOM")
                         ),
-                        InfoBannerControl(
-                            key = "module_pipeline_slots",
-                            title = "Voice & Module Runtime",
-                            body = statusBody,
-                            tone = if (t.isMicMuted) InfoTone.WARNING else InfoTone.ACCENT
-                        ),
                         ActionControl(
                             key = "test_offline_tts",
                             title = "Test Offline Voice Reply",
@@ -513,7 +758,7 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
                         ActionControl(
                             key = "reset_all_customizations",
                             title = "Reset All Customizations",
-                            subtitle = "Restores default deck, theme, and module settings",
+                            subtitle = "Restores default deck, theme, and clears Keystore secrets",
                             buttonLabel = "Reset All",
                             actionId = "reset_all_customizations",
                             isDestructive = true
@@ -523,11 +768,31 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
             }
 
             override fun onSettingChanged(key: String, newValue: String) {
+                if (key in SecretKeys.ALL) {
+                    VoiceSatelliteService.saveSecret(key, newValue, ambientHostView.currentPreferences())
+                    Toast.makeText(
+                        this@MainActivity,
+                        if (newValue.isBlank()) "Secret removed from Keystore." else "Secret encrypted in Keystore.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    ambientHostView.refreshCustomizationDrawer()
+                    return
+                }
                 ambientHostView.updatePreferenceFromExtension(key, newValue)
             }
 
             override fun onActionTriggered(actionId: String) {
                 when (actionId) {
+                    "test_hub_connection" -> {
+                        Toast.makeText(this@MainActivity, "Testing connection…", Toast.LENGTH_SHORT).show()
+                        VoiceSatelliteService.testHubConnection(ambientHostView.currentPreferences()) { report ->
+                            runOnUiThread {
+                                Toast.makeText(this@MainActivity, report.summary, Toast.LENGTH_LONG).show()
+                                pushFeedsToAmbientUi()
+                                ambientHostView.refreshCustomizationDrawer()
+                            }
+                        }
+                    }
                     "test_offline_tts" -> {
                         ambientHostView.closeCustomizationDrawer()
                         VoiceSatelliteService.triggerOfflineTtsTest(ambientHostView.currentPreferences().roomLabel)
@@ -537,8 +802,9 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
                         openAdminEscapeHatch()
                     }
                     "reset_all_customizations" -> {
+                        VoiceSatelliteService.clearAllSecrets()
                         ambientHostView.resetAllCustomizations()
-                        Toast.makeText(this@MainActivity, "Customizations reset to defaults.", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this@MainActivity, "Customizations and secrets reset.", Toast.LENGTH_SHORT).show()
                     }
                 }
             }
@@ -548,6 +814,7 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
         VoiceSatelliteService.setActiveWakePhrase(prefs.activeWakePhrase)
         VoiceSatelliteService.setMicMuted(prefs.isMicMuted)
         VoiceSatelliteService.setWakeSensitivity(prefs.moduleSettings["wakeSensitivity"])
+        VoiceSatelliteService.applyHubPreferences(prefs)
         applyBrightnessPolicy()
         pushFeedsToAmbientUi()
     }

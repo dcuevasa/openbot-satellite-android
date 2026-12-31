@@ -49,6 +49,7 @@ object OrbitSoundSynthesizer {
     )
 
     private fun profileFor(theme: OrbitSoundTheme): ThemeProfile = when (theme) {
+        OrbitSoundTheme.KENNEY_INTERFACE,
         OrbitSoundTheme.ORBIT_GLASS -> ThemeProfile(
             pitchScale = 1.00,
             attackScale = 1.00,

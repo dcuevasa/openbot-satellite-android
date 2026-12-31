@@ -2,8 +2,15 @@ package ai.openbot.satellite
 
 import ai.openbot.satellite.core.contracts.AssistantSessionState
 import ai.openbot.satellite.core.contracts.BundledWakeWord
+import ai.openbot.satellite.core.contracts.GatewayLinkState
+import ai.openbot.satellite.core.contracts.GatewayPinboardPayload
 import ai.openbot.satellite.core.contracts.WakeWordPolicy
+import ai.openbot.satellite.feature.ambient.AgendaItemFeed
 import ai.openbot.satellite.feature.ambient.AmbientPreferencesStore
+import ai.openbot.satellite.feature.ambient.AmbientUiPreferences
+import ai.openbot.satellite.feature.ambient.WeatherFeed
+import ai.openbot.satellite.feature.openbot.ConnectionTestReport
+import ai.openbot.satellite.feature.openbot.SecretKeys
 import ai.openbot.satellite.feature.voice.AndroidTtsProvider
 import ai.openbot.satellite.feature.voice.AudioPipelineSnapshot
 import ai.openbot.satellite.feature.voice.LocalTurnOutcome
@@ -43,7 +50,12 @@ data class VoicePipelineTelemetry(
     val sessionState: AssistantSessionState = AssistantSessionState.IDLE,
     val wakeDetectionsCount: Long = 0L,
     val lastWakeProbability: Float = 0f,
-    val lastError: String? = null
+    val lastError: String? = null,
+    val hubLinkState: GatewayLinkState = GatewayLinkState.DISABLED_LOCAL_ONLY,
+    val hubStatusLabel: String = GatewayLinkState.DISABLED_LOCAL_ONLY.defaultLabel,
+    val hubDetail: String? = null,
+    val hubBackendSummary: String = "Offline Local (M3)",
+    val hubLastTestSummary: String? = null
 )
 
 interface VoiceServiceEventListener {
@@ -51,22 +63,21 @@ interface VoiceServiceEventListener {
     fun onLiveRmsChanged(rms: Float) {}
     fun onTurnCompleted(outcome: LocalTurnOutcome) {}
     fun onTelemetryChanged(telemetry: VoicePipelineTelemetry) {}
+    fun onWeatherWidgetPushed(feed: WeatherFeed) {}
+    fun onAgendaWidgetPushed(items: List<AgendaItemFeed>) {}
+    fun onPinboardWidgetPushed(payload: GatewayPinboardPayload) {}
+    fun onTier0ActionRequested(outcome: LocalTurnOutcome) {}
 }
 
 /**
  * Android 10–15 safe foreground microphone service and sole owner of the
- * Milestone 3 on-device voice pipeline (`AudioRecord` + `microWakeWord` v2 +
- * `vad.tflite` + offline `AndroidTtsProvider`).
- *
- * NOTE: On Android 14–15 (API 34–35), microphone foreground services must be
- * started from a visible foreground UI state (e.g. MainActivity.onResume after
- * Default Home Launcher / Device Owner boot recovery), never directly inside
- * BOOT_COMPLETED.
+ * M3 on-device voice pipeline plus the M4 [HybridVoiceOrchestrator].
  */
 class VoiceSatelliteService : Service() {
 
     private var ttsProvider: AndroidTtsProvider? = null
     private var audioPipeline: SingleOwnerAudioPipeline? = null
+    private var orchestrator: HybridVoiceOrchestrator? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -136,6 +147,80 @@ class VoiceSatelliteService : Service() {
             it.initialize()
             ttsProvider = it
         }
+
+        val hybrid = HybridVoiceOrchestrator(
+            context = this,
+            callbacks = object : HybridOrchestratorCallbacks {
+                override fun onLinkSnapshotChanged(snapshot: HubLinkSnapshot) {
+                    publishTelemetry()
+                }
+
+                override fun onTurnCaptionUpdated(
+                    turnToken: Long,
+                    state: AssistantSessionState,
+                    caption: String
+                ) {
+                    audioPipeline?.updateActiveTurnCaption(turnToken, state, caption)
+                }
+
+                override fun onDelegatedReplyReady(
+                    turnToken: Long,
+                    outcome: LocalTurnOutcome,
+                    externalSpeaker: ((onDone: () -> Unit) -> Unit)?,
+                    listenForFollowUp: Boolean
+                ) {
+                    audioPipeline?.speakDelegatedReply(
+                        turnToken = turnToken,
+                        outcome = outcome,
+                        externalSpeaker = externalSpeaker,
+                        listenForFollowUp = listenForFollowUp
+                    )
+                }
+
+                override fun onProactiveAnnouncement(
+                    text: String,
+                    sourceLabel: String,
+                    externalSpeaker: ((onDone: () -> Unit) -> Unit)?,
+                    listenForFollowUp: Boolean
+                ) {
+                    audioPipeline?.presentProactiveAnnouncement(
+                        text = text,
+                        sourceLabel = sourceLabel,
+                        externalSpeaker = externalSpeaker,
+                        listenForFollowUp = listenForFollowUp
+                    )
+                }
+
+                override fun onRemoteCancelRequested() {
+                    audioPipeline?.cancelActiveTurn()
+                }
+
+                override fun onWeatherWidgetPushed(feed: WeatherFeed) {
+                    for (listener in eventListeners) {
+                        listener.onWeatherWidgetPushed(feed)
+                    }
+                }
+
+                override fun onAgendaWidgetPushed(items: List<AgendaItemFeed>) {
+                    for (listener in eventListeners) {
+                        listener.onAgendaWidgetPushed(items)
+                    }
+                }
+
+                override fun onPinboardWidgetPushed(payload: GatewayPinboardPayload) {
+                    for (listener in eventListeners) {
+                        listener.onPinboardWidgetPushed(payload)
+                    }
+                }
+
+                override fun onTier0Action(outcome: LocalTurnOutcome) {
+                    for (listener in eventListeners) {
+                        listener.onTier0ActionRequested(outcome)
+                    }
+                }
+            }
+        ).also { orchestrator = it }
+
         val pipeline = SingleOwnerAudioPipeline(
             context = this,
             ttsProvider = tts,
@@ -159,16 +244,22 @@ class VoiceSatelliteService : Service() {
                 publishTelemetry(snap)
             }
         )
+        pipeline.setTurnDelegate(hybrid)
+        pipeline.setExternalSpeakerStopper { hybrid.stopExternalPlayback() }
         audioPipeline = pipeline
+
         pipeline.start(
             initialWakeWord = initialWake,
             initialMuted = prefs.isMicMuted,
             sensitivityOffset = sensitivityOffset
         )
+        hybrid.applyPreferences(prefs)
         publishTelemetry(pipeline.currentSnapshot())
     }
 
     private fun stopPipeline() {
+        orchestrator?.release()
+        orchestrator = null
         audioPipeline?.stop()
         audioPipeline = null
         ttsProvider?.release()
@@ -200,6 +291,7 @@ class VoiceSatelliteService : Service() {
 
     private fun publishTelemetry(snap: AudioPipelineSnapshot? = audioPipeline?.currentSnapshot()) {
         val s = snap ?: AudioPipelineSnapshot()
+        val hub = orchestrator?.currentSnapshot() ?: HubLinkSnapshot()
         val next = VoicePipelineTelemetry(
             serviceState = runtimeState,
             isAudioRecordActive = s.isAudioRecordActive,
@@ -212,7 +304,12 @@ class VoiceSatelliteService : Service() {
             sessionState = s.sessionState,
             wakeDetectionsCount = s.wakeDetectionsCount,
             lastWakeProbability = s.lastWakeProbability,
-            lastError = s.lastError
+            lastError = s.lastError,
+            hubLinkState = hub.linkState,
+            hubStatusLabel = hub.statusLabel,
+            hubDetail = hub.detail,
+            hubBackendSummary = hub.activeBackendSummary,
+            hubLastTestSummary = hub.lastTestSummary
         )
         telemetry = next
         for (listener in eventListeners) {
@@ -305,7 +402,39 @@ class VoiceSatelliteService : Service() {
             )
         }
 
+        fun applyHubPreferences(prefs: AmbientUiPreferences) {
+            activeInstance?.orchestrator?.applyPreferences(prefs)
+        }
+
+        fun saveSecret(key: String, rawValue: String?, prefs: AmbientUiPreferences) {
+            if (key !in SecretKeys.ALL) return
+            activeInstance?.orchestrator?.saveSecret(key, rawValue, prefs)
+        }
+
+        fun maskedSecret(key: String): String =
+            activeInstance?.orchestrator?.secretVault?.maskedPreview(key).orEmpty()
+
+        fun clearAllSecrets() {
+            activeInstance?.orchestrator?.secretVault?.clearAll()
+        }
+
+        fun testHubConnection(prefs: AmbientUiPreferences, onComplete: (ConnectionTestReport) -> Unit) {
+            val orch = activeInstance?.orchestrator
+            if (orch == null) {
+                onComplete(
+                    ConnectionTestReport(
+                        overallOk = false,
+                        summary = "Voice service is not running.",
+                        details = listOf("Grant microphone permission or start the service first.")
+                    )
+                )
+                return
+            }
+            orch.testConnectionAsync(prefs, onComplete)
+        }
+
         fun cancelActiveTurn() {
+            activeInstance?.orchestrator?.stopExternalPlayback()
             activeInstance?.audioPipeline?.cancelActiveTurn()
         }
 
@@ -330,7 +459,6 @@ class VoiceSatelliteService : Service() {
 
         private fun decodePcm16MonoWav(bytes: ByteArray): ShortArray {
             if (bytes.size <= 44) return ShortArray(0)
-            // Locate the RIFF 'data' chunk defensively in case extra metadata chunks exist.
             var offset = 12
             var dataStart = 44
             var dataLen = bytes.size - 44

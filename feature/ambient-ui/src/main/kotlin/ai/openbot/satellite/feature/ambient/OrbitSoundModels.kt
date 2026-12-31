@@ -2,33 +2,80 @@ package ai.openbot.satellite.feature.ambient
 
 import kotlin.math.pow
 
+enum class SoundPackSource {
+    BUNDLED_ASSET,
+    PROCEDURAL_SYNTH
+}
+
 enum class OrbitSoundTheme(
     val id: String,
     val displayName: String,
-    val subtitle: String
+    val subtitle: String,
+    val source: SoundPackSource
 ) {
+    KENNEY_INTERFACE(
+        id = "kenney_interface",
+        displayName = "Kenney Interface (CC0)",
+        subtitle = "Genuine studio UI sound pack by Kenney • CC0 1.0",
+        source = SoundPackSource.BUNDLED_ASSET
+    ),
     ORBIT_GLASS(
         id = "orbit_glass",
         displayName = "Orbit Glass",
-        subtitle = "Warm damped glass harmonics & airy bell shimmer"
+        subtitle = "Synthesized — warm damped glass harmonics & airy bell shimmer",
+        source = SoundPackSource.PROCEDURAL_SYNTH
     ),
     VELVET_PULSE(
         id = "velvet_pulse",
         displayName = "Velvet Pulse",
-        subtitle = "Soft low-octave felt pulses for quiet rooms"
+        subtitle = "Synthesized — soft low-octave felt pulses for quiet rooms",
+        source = SoundPackSource.PROCEDURAL_SYNTH
     ),
     CRYSTAL_SYNTH(
         id = "crystal_synth",
         displayName = "Crystal Harmonic",
-        subtitle = "Crisp fifth & ninth intervals with luminous tail"
+        subtitle = "Synthesized — crisp fifth & ninth intervals with luminous tail",
+        source = SoundPackSource.PROCEDURAL_SYNTH
     );
 
     companion object {
-        val DEFAULT: OrbitSoundTheme = ORBIT_GLASS
+        val DEFAULT: OrbitSoundTheme = KENNEY_INTERFACE
 
         fun fromId(id: String?): OrbitSoundTheme =
             entries.firstOrNull { it.id == id } ?: DEFAULT
     }
+}
+
+object OrbitBundledSoundPacks {
+    const val KENNEY_SOURCE_URL: String = "https://kenney.nl/assets/interface-sounds"
+    const val KENNEY_MIRROR_URL: String = "https://github.com/Calinou/kenney-interface-sounds"
+    const val KENNEY_LICENSE: String = "CC0-1.0"
+    const val KENNEY_ATTRIBUTION: String = "Created/distributed by Kenney (www.kenney.nl)"
+    const val KENNEY_LICENSE_ASSET_PATH: String = "sfx/kenney_interface/LICENSE.txt"
+    private const val KENNEY_DIR: String = "sfx/kenney_interface"
+
+    private val kenneyFiles: Map<OrbitSoundCue, String> = mapOf(
+        OrbitSoundCue.CAROUSEL_TICK to "tick_002.wav",
+        OrbitSoundCue.CAROUSEL_SETTLE to "drop_002.wav",
+        OrbitSoundCue.TAP_SOFT to "select_002.wav",
+        OrbitSoundCue.TOGGLE_ON to "toggle_001.wav",
+        OrbitSoundCue.TOGGLE_OFF to "toggle_002.wav",
+        OrbitSoundCue.DRAWER_OPEN to "open_002.wav",
+        OrbitSoundCue.DRAWER_CLOSE to "close_002.wav",
+        OrbitSoundCue.VOICE_WAKE to "confirmation_001.wav",
+        OrbitSoundCue.VOICE_THINKING to "pluck_001.wav",
+        OrbitSoundCue.VOICE_SPEAKING to "glass_006.wav",
+        OrbitSoundCue.VOICE_DISMISS to "back_002.wav",
+        OrbitSoundCue.VOICE_ERROR to "error_002.wav",
+        OrbitSoundCue.TIMER_COMPLETE to "confirmation_002.wav"
+    )
+
+    fun assetPathFor(theme: OrbitSoundTheme, cue: OrbitSoundCue): String? =
+        if (theme == OrbitSoundTheme.KENNEY_INTERFACE) {
+            kenneyFiles[cue]?.let { "$KENNEY_DIR/$it" }
+        } else {
+            null
+        }
 }
 
 enum class OrbitSoundCategory(

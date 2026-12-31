@@ -178,6 +178,15 @@ object LocalOfflineTurnHandler {
     }
 }
 
+interface VoiceTurnDelegate {
+    fun onUtteranceCaptured(
+        turnToken: Long,
+        pcm16kSamples: ShortArray,
+        listenDurationMs: Long,
+        activeWakePhrase: String
+    )
+}
+
 interface VoiceCoordinatorListener {
     fun onSessionStateChanged(state: AssistantSessionState, displayText: String?) {}
     fun onLiveRmsChanged(rms: Float) {}
@@ -233,6 +242,9 @@ class VoiceSessionCoordinator(
     private var lastRmsEmitAtMs: Long = 0L
     private var smoothedRms: Float = 0f
     private var activeSpeakToken: Long = 0L
+    @Volatile var turnDelegate: VoiceTurnDelegate? = null
+    @Volatile private var externalSpeakerStop: (() -> Unit)? = null
+    @Volatile private var pendingFollowUpWake: Boolean = false
 
     /**
      * Processes one sequential 16 kHz PCM chunk from the single-owner capture loop.
@@ -246,6 +258,12 @@ class VoiceSessionCoordinator(
         nowMs: Long
     ) {
         if (count <= 0 || isMuted) return
+
+        if (pendingFollowUpWake && sessionState == AssistantSessionState.IDLE) {
+            pendingFollowUpWake = false
+            enterWakeDetected(activeWakeWord.displayPhrase, 1.0f, nowMs)
+            return
+        }
 
         // Always keep pre-roll ring buffer fresh while listening for wake word or barge-in.
         if (sessionState == AssistantSessionState.IDLE || sessionState == AssistantSessionState.SPEAKING) {
@@ -299,8 +317,10 @@ class VoiceSessionCoordinator(
 
             AssistantSessionState.SPEAKING, AssistantSessionState.ANNOUNCING -> {
                 if (detectedWakePhrase != null) {
-                    // Wake-word barge-in stops TTS immediately and opens a new turn.
+                    // Wake-word barge-in stops TTS and remote playback immediately and opens a new turn.
                     activeSpeakToken++
+                    externalSpeakerStop?.invoke()
+                    externalSpeakerStop = null
                     listener.onTtsStopRequested()
                     enterWakeDetected(detectedWakePhrase, wakeProbability, nowMs)
                 }
@@ -356,9 +376,83 @@ class VoiceSessionCoordinator(
         }
     }
 
+    fun updateActiveTurnCaption(turnToken: Long, state: AssistantSessionState, caption: String) {
+        if (turnToken != activeSpeakToken || sessionState == AssistantSessionState.IDLE) return
+        sessionState = state
+        listener.onSessionStateChanged(state, caption)
+    }
+
+    fun speakDelegatedReply(
+        turnToken: Long,
+        outcome: LocalTurnOutcome,
+        externalSpeaker: ((onDone: () -> Unit) -> Unit)? = null,
+        listenForFollowUp: Boolean = false
+    ) {
+        if (turnToken != activeSpeakToken || isMuted) return
+        externalSpeakerStop?.invoke()
+        externalSpeakerStop = null
+        sessionState = AssistantSessionState.SPEAKING
+        listener.onTurnCompleted(outcome)
+        listener.onSessionStateChanged(AssistantSessionState.SPEAKING, outcome.replyText)
+        val finishCallback: () -> Unit = {
+            if (turnToken == activeSpeakToken && sessionState == AssistantSessionState.SPEAKING) {
+                externalSpeakerStop = null
+                if (listenForFollowUp && !isMuted) {
+                    pendingFollowUpWake = true
+                    sessionState = AssistantSessionState.IDLE
+                } else {
+                    returnToIdle(resetUtterance = true)
+                }
+            }
+        }
+        if (externalSpeaker != null) {
+            externalSpeaker(finishCallback)
+        } else {
+            listener.onTtsSpeakRequested(outcome.replyText, finishCallback)
+        }
+    }
+
+    fun presentProactiveAnnouncement(
+        text: String,
+        sourceLabel: String = "OpenBot Gateway",
+        externalSpeaker: ((onDone: () -> Unit) -> Unit)? = null,
+        listenForFollowUp: Boolean = false
+    ) {
+        if (isMuted || text.isBlank()) return
+        externalSpeakerStop?.invoke()
+        externalSpeakerStop = null
+        listener.onTtsStopRequested()
+        val token = ++activeSpeakToken
+        sessionState = AssistantSessionState.ANNOUNCING
+        listener.onTurnCompleted(LocalTurnOutcome(promptSummary = sourceLabel, replyText = text, sourceLabel = sourceLabel))
+        listener.onSessionStateChanged(AssistantSessionState.ANNOUNCING, text)
+        val finishCallback: () -> Unit = {
+            if (token == activeSpeakToken && sessionState == AssistantSessionState.ANNOUNCING) {
+                externalSpeakerStop = null
+                if (listenForFollowUp && !isMuted) {
+                    pendingFollowUpWake = true
+                    sessionState = AssistantSessionState.IDLE
+                } else {
+                    returnToIdle(resetUtterance = true)
+                }
+            }
+        }
+        if (externalSpeaker != null) {
+            externalSpeaker(finishCallback)
+        } else {
+            listener.onTtsSpeakRequested(text, finishCallback)
+        }
+    }
+
+    fun setExternalSpeakerStopper(stopper: (() -> Unit)?) {
+        externalSpeakerStop = stopper
+    }
+
     fun cancelActiveTurn(notifyIdle: Boolean = true) {
         val wasActive = sessionState != AssistantSessionState.IDLE
         activeSpeakToken++
+        externalSpeakerStop?.invoke()
+        externalSpeakerStop = null
         if (sessionState == AssistantSessionState.SPEAKING || sessionState == AssistantSessionState.ANNOUNCING) {
             listener.onTtsStopRequested()
         }
@@ -388,8 +482,16 @@ class VoiceSessionCoordinator(
 
     private fun finishListeningAndRespond(listenDurationMs: Long, nowMs: Long) {
         lastCapturedUtteranceSamples = utteranceLength
+        val captured = utteranceBuffer.copyOf(utteranceLength)
+        val token = ++activeSpeakToken
         sessionState = AssistantSessionState.THINKING
         stateEnteredAtMs = nowMs
+        val delegate = turnDelegate
+        if (delegate != null) {
+            listener.onSessionStateChanged(AssistantSessionState.THINKING, "Working on it…")
+            delegate.onUtteranceCaptured(token, captured, listenDurationMs, activeWakeWord.displayPhrase)
+            return
+        }
         listener.onSessionStateChanged(AssistantSessionState.THINKING, "Processing locally…")
 
         val outcome = LocalOfflineTurnHandler.buildM3AudioCapturedReply(
@@ -404,7 +506,6 @@ class VoiceSessionCoordinator(
         listener.onTurnCompleted(outcome)
         listener.onSessionStateChanged(AssistantSessionState.SPEAKING, outcome.replyText)
 
-        val token = ++activeSpeakToken
         listener.onTtsSpeakRequested(outcome.replyText) {
             if (token == activeSpeakToken && sessionState == AssistantSessionState.SPEAKING) {
                 returnToIdle(resetUtterance = true)

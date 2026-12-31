@@ -171,6 +171,36 @@ class SingleOwnerAudioPipeline(
         synchronized(wakeLock) { wakeLock.notifyAll() }
     }
 
+    fun setTurnDelegate(delegate: VoiceTurnDelegate?) {
+        coordinator.turnDelegate = delegate
+    }
+
+    fun setExternalSpeakerStopper(stopper: (() -> Unit)?) {
+        coordinator.setExternalSpeakerStopper(stopper)
+    }
+
+    fun updateActiveTurnCaption(turnToken: Long, state: AssistantSessionState, caption: String) {
+        coordinator.updateActiveTurnCaption(turnToken, state, caption)
+    }
+
+    fun speakDelegatedReply(
+        turnToken: Long,
+        outcome: LocalTurnOutcome,
+        externalSpeaker: ((onDone: () -> Unit) -> Unit)? = null,
+        listenForFollowUp: Boolean = false
+    ) {
+        coordinator.speakDelegatedReply(turnToken, outcome, externalSpeaker, listenForFollowUp)
+    }
+
+    fun presentProactiveAnnouncement(
+        text: String,
+        sourceLabel: String = "OpenBot Gateway",
+        externalSpeaker: ((onDone: () -> Unit) -> Unit)? = null,
+        listenForFollowUp: Boolean = false
+    ) {
+        coordinator.presentProactiveAnnouncement(text, sourceLabel, externalSpeaker, listenForFollowUp)
+    }
+
     fun triggerLocalSpeakTest(replyText: String, promptSummary: String) {
         pendingSpeakTest = replyText to promptSummary
         synchronized(wakeLock) { wakeLock.notifyAll() }

@@ -13,10 +13,11 @@ Checked: 2026-12-30.
 | `kahrendt/microWakeWord` & `esphome/micro-wake-word-models` | Apache-2.0 | M3 *(Active)* | Bundled v2 wake-word & speech-gate models (`okay_nabu`, `hey_jarvis`, `vad` — Open Home Foundation). |
 | TensorFlow Lite Micro Frontend (`microfrontend/lib`) | Apache-2.0 | M3 *(Active)* | Fixed-point 40-channel mel spectrogram extractor compiled into `liborbit_microfrontend.so`. |
 | `mborgerding/kissfft` | BSD-3-Clause | M3 *(Active)* | Fixed-point FFT dependency used by TensorFlow Lite Micro Frontend. |
-| `com.squareup.okhttp3:okhttp` | Apache-2.0 | M4–M5 | WebSocket client (OpenBot Gateway, HA `/api/websocket`) and HTTP/SSE (OpenAI-compatible APIs). |
-| `org.jetbrains.kotlinx:kotlinx-serialization-json` | Apache-2.0 | M4–M5 | Lightweight reflection-free JSON parsing for Wyoming headers, HA WebSocket, and widget config (R8-friendly). |
+| `Kenney Interface Sounds 1.0` (`kenney.nl/assets/interface-sounds`, WAV mirror `Calinou/kenney-interface-sounds`) | CC0-1.0 (Public Domain) | M4 *(Active)* | Bundled default studio UI sound pack (13 PCM16 WAV clips under `feature/ambient-ui/src/main/assets/sfx/kenney_interface/`, verbatim `LICENSE.txt`; attribution: Created/distributed by Kenney, www.kenney.nl). |
+| `com.squareup.okhttp3:okhttp:4.12.0` | Apache-2.0 | M4 *(Active)*–M5 | WebSocket client (OpenBot Gateway, HA `/api/websocket`) and HTTP/SSE (OpenAI-compatible APIs). Test-only `mockwebserver:4.12.0`. |
+| `org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.0` | Apache-2.0 | M4 *(Active)*–M5 | Lightweight reflection-free DOM JSON parsing for Gateway envelopes, OpenAI payloads, and future Wyoming/HA frames (R8-friendly). |
 | `com.google.protobuf:protobuf-kotlin-lite` | BSD-3-Clause | M5 | Lite protobuf codegen for optional ESPHome Native API messages (`api.proto`). |
-| `org.jetbrains.kotlinx:kotlinx-coroutines-android` | Apache-2.0 | M1+ | Structured concurrency for audio ring buffers, network reconnect loops, and state flows. |
+| `org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2` | Apache-2.0 | M4 *(Active)* | Structured concurrency for streaming delegation, Gateway reconnect loops, and state flows. |
 | AndroidX `datastore-preferences` / `lifecycle` | Apache-2.0 | M1–M2 | Atomic settings/widget-layout persistence and lifecycle-safe state collection. |
 
 ## 2. Code & Protocol Schemas to Adapt or Reference (With `NOTICE` Attribution)

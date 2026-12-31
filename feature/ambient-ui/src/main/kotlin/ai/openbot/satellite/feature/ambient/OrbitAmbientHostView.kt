@@ -4,6 +4,8 @@ import ai.openbot.satellite.core.contracts.AmbientWidgetController
 import ai.openbot.satellite.core.contracts.AssistantSessionState
 import ai.openbot.satellite.core.contracts.CustomizationSectionProvider
 import ai.openbot.satellite.core.contracts.DisplayPanelType
+import ai.openbot.satellite.core.contracts.GatewayLinkState
+import ai.openbot.satellite.core.contracts.GatewayPinboardPayload
 import ai.openbot.satellite.core.contracts.PerformanceTier
 import ai.openbot.satellite.core.contracts.VisualTuningConfig
 import ai.openbot.satellite.core.contracts.WidgetSlotConfig
@@ -71,6 +73,9 @@ class OrbitAmbientHostView(
     private var setupFeed: SetupReadinessFeed = SetupReadinessFeed()
     private var healthFeed: ApplianceHealthFeed = ApplianceHealthFeed()
     private var weatherFeed: WeatherFeed = WeatherFeed()
+    private var agendaFeed: List<AgendaItemFeed> = emptyList()
+    private var hasLiveAgendaFeed: Boolean = false
+    private var pinboardOverrides: LinkedHashMap<String, GatewayPinboardPayload> = LinkedHashMap()
     private var lastAnswerFeed: LastAnswerFeed = LastAnswerFeed()
 
     private var currentState: OrbitAmbientState = OrbitAmbientState.IDLE
@@ -264,6 +269,10 @@ class OrbitAmbientHostView(
             callbacks.onWakePhraseToggled()
             soundEngine.play(OrbitSoundCue.TAP_SOFT)
         }
+        topRail.onHubStatusClicked = {
+            soundEngine.play(OrbitSoundCue.DRAWER_OPEN)
+            customizationDrawer.open("hub_extensions")
+        }
 
         assistantOverlay.onStatePresented = { st, _ ->
             currentState = st
@@ -426,6 +435,62 @@ class OrbitAmbientHostView(
         }
     }
 
+    fun refreshCustomizationDrawer() {
+        customizationDrawer.bindState(prefs, healthFeed, currentDrift, effectiveDriftTuning())
+    }
+
+    fun triggerTier0Timer(durationSec: Int) {
+        activeCards.filterIsInstance<TimersAgendaCardView>().firstOrNull()?.startTimer(durationSec)
+    }
+
+    fun cancelTier0Timer() {
+        activeCards.filterIsInstance<TimersAgendaCardView>().forEach { it.stopTimerFromExternal() }
+    }
+
+    fun updateWeatherFeed(feed: WeatherFeed) {
+        weatherFeed = feed
+        bindAllCardsRuntime()
+    }
+
+    fun updateAgendaFeed(items: List<AgendaItemFeed>) {
+        agendaFeed = items
+        hasLiveAgendaFeed = true
+        bindAllCardsRuntime()
+    }
+
+    fun updatePinboardFeed(payload: GatewayPinboardPayload) {
+        val targetKey = payload.slotId?.takeIf { it.isNotBlank() } ?: "*"
+        pinboardOverrides[targetKey] = payload
+        val hasActivePinboard = prefs.enabledSlots().any {
+            AmbientWidgetRegistry.resolveBlueprintId(it) == AmbientWidgetBlueprint.BLUEPRINT_PINBOARD
+        }
+        if (!hasActivePinboard) {
+            val bp = AmbientWidgetRegistry.getBlueprint(AmbientWidgetBlueprint.BLUEPRINT_PINBOARD)
+            if (bp != null) {
+                val (next, _) = prefs.addSlotInstance(
+                    bp,
+                    overrides = mapOf(
+                        "title" to payload.title,
+                        "badge" to payload.badge,
+                        "body" to payload.body,
+                        "accentBorder" to payload.accentBorder.toString()
+                    )
+                )
+                prefs = next
+                preferencesStore.save(prefs)
+                rebuildDeckIfNeeded(preserveFocus = true)
+            }
+        }
+        bindAllCardsRuntime()
+    }
+
+    fun markFeedsCachedOnOffline() {
+        if (weatherFeed.currentTempCelsius != null && !weatherFeed.isCached) {
+            weatherFeed = weatherFeed.copy(isCached = true, cacheAgeMinutes = max(1, weatherFeed.cacheAgeMinutes))
+            bindAllCardsRuntime()
+        }
+    }
+
     fun isNightDimActive(): Boolean = when (prefs.nightDimPolicy) {
         NightDimPolicy.ALWAYS_DIM -> true
         NightDimPolicy.OFF -> false
@@ -583,6 +648,9 @@ class OrbitAmbientHostView(
             setupFeed = setupFeed,
             healthFeed = healthFeed,
             weatherFeed = weatherFeed,
+            agendaFeed = agendaFeed,
+            hasLiveAgendaFeed = hasLiveAgendaFeed,
+            pinboardOverrides = pinboardOverrides.toMap(),
             lastAnswerFeed = lastAnswerFeed,
             activeTimerSummary = activeTimerSummary,
             isNightDimActive = isNightDimActive(),
@@ -747,6 +815,7 @@ class OrbitAmbientHostView(
         private val density = resources.displayMetrics.density
         private val statusDot = View(context)
         private val wakePill = TextView(context)
+        private val hubStatusPill = TextView(context)
         private val statusBadge = TextView(context)
         private val simulateBtn = TextView(context)
         private val customizeBtn = TextView(context)
@@ -754,6 +823,7 @@ class OrbitAmbientHostView(
         var onSimulateClicked: (() -> Unit)? = null
         var onCustomizeClicked: (() -> Unit)? = null
         var onWakePillClicked: (() -> Unit)? = null
+        var onHubStatusClicked: (() -> Unit)? = null
 
         init {
             orientation = HORIZONTAL
@@ -784,8 +854,21 @@ class OrbitAmbientHostView(
                     marginStart = dp(8)
                 }
             }
+            hubStatusPill.apply {
+                textSize = 11f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                maxLines = 1
+                setPadding(dp(9), dp(3), dp(9), dp(3))
+                isClickable = true
+                contentDescription = "Open Hub and Voice settings"
+                setOnClickListener { onHubStatusClicked?.invoke() }
+                layoutParams = LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    marginStart = dp(8)
+                }
+            }
             leftGroup.addView(statusDot)
             leftGroup.addView(wakePill)
+            leftGroup.addView(hubStatusPill)
             leftGroup.addView(statusBadge)
 
             simulateBtn.apply {
@@ -847,6 +930,21 @@ class OrbitAmbientHostView(
             } else {
                 wakePill.text = "Orbit • “${prefs.activeWakePhrase}”"
                 wakePill.setTextColor(AmbientColors.TEXT_SECONDARY)
+            }
+
+            val showHub = "hub" in prefs.visibleTopRailItems
+            hubStatusPill.visibility = if (showHub) View.VISIBLE else View.GONE
+            if (showHub) {
+                val (prefix, color) = when (health.gatewayLinkState) {
+                    GatewayLinkState.CONNECTED -> "●" to AmbientColors.STATE_SPEAKING
+                    GatewayLinkState.CONNECTING, GatewayLinkState.RECONNECTING_BACKOFF -> "◌" to AmbientColors.STATE_WARNING
+                    GatewayLinkState.AUTH_ERROR -> "⚠" to AmbientColors.STATE_CRITICAL
+                    GatewayLinkState.OFFLINE_DEGRADED -> "●" to AmbientColors.STATE_WARNING
+                    else -> "○" to AmbientColors.TEXT_MUTED
+                }
+                hubStatusPill.text = "$prefix ${health.gatewayStatusLabel}"
+                hubStatusPill.setTextColor(color)
+                hubStatusPill.background = pill(ColorMath.withAlphaFraction(color, 0.14f), ColorMath.withAlphaFraction(color, 0.45f))
             }
 
             val showAlerts = "alerts" in prefs.visibleTopRailItems

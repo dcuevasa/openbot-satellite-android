@@ -19,8 +19,9 @@ import java.util.concurrent.atomic.AtomicInteger
  * - Uses [AudioAttributes.USAGE_ASSISTANT] + [AudioAttributes.CONTENT_TYPE_SONIFICATION] +
  *   [AudioAttributes.ALLOW_CAPTURE_BY_NONE] (`minSdk 29+`) so cues stay audible on devices
  *   whose ringer mode is `SILENT` and never steal `AudioFocus` from media or voice capture.
- * - Lazily synthesizes/caches procedural WAVs on a single daemon background thread inside
- *   device-protected cache storage (`0 ms` main-thread I/O, zero continuous idle threads).
+ * - Loads bundled studio WAV packs (Kenney Interface Sounds CC0 1.0) directly from
+ *   uncompressed APK assets via `AssetFileDescriptor`, or lazily synthesizes/caches
+ *   procedural WAVs on a single daemon background thread (`0 ms` main-thread I/O).
  */
 class OrbitSoundEngine(context: Context) {
 
@@ -177,6 +178,12 @@ class OrbitSoundEngine(context: Context) {
                     }
                     val cue = sampleIdToCue[sampleId] ?: return@setOnLoadCompleteListener
                     loadedReady[sampleId] = true
+                    if (loadedReady.size == OrbitSoundCue.entries.size) {
+                        Log.i(
+                            TAG,
+                            "Sound pack '${loadedTheme?.id}' ready: ${loadedReady.size}/${OrbitSoundCue.entries.size} samples (status=0)"
+                        )
+                    }
                     if (cue == OrbitSoundCue.VOICE_WAKE) {
                         val pending = pendingPreviewTheme
                         if (pending != null && pending == loadedTheme) {
@@ -203,34 +210,62 @@ class OrbitSoundEngine(context: Context) {
 
         executor.execute {
             if (generation.get() != gen) return@execute
+            Log.i(TAG, "Loading sound pack '${theme.id}' source=${theme.source}")
             runCatching {
                 if (!cacheDir.exists()) {
                     cacheDir.mkdirs()
                 }
                 for (cue in OrbitSoundCue.entries) {
                     if (generation.get() != gen) return@execute
-                    val wavFile = File(cacheDir, "v1_${theme.id}_${cue.name.lowercase()}.wav")
-                    if (!wavFile.exists() || wavFile.length() <= 44L) {
-                        val bytes = OrbitSoundSynthesizer.synthesizeWav(theme, cue)
-                        val tmpFile = File(cacheDir, "${wavFile.name}.tmp")
-                        tmpFile.writeBytes(bytes)
-                        if (!tmpFile.renameTo(wavFile)) {
-                            wavFile.writeBytes(bytes)
-                            tmpFile.delete()
-                        }
-                    }
-                    if (generation.get() != gen) return@execute
-                    val sampleId = pool.load(wavFile.absolutePath, 1)
+                    val sampleId = loadCueSample(pool, theme, cue)
                     if (sampleId > 0) {
                         sampleIdToCue[sampleId] = cue
                         loadedCueIds[cue] = sampleId
                     } else {
-                        Log.w(TAG, "SoundPool.load returned $sampleId for ${wavFile.name}")
+                        Log.w(TAG, "SoundPool.load returned $sampleId for ${theme.id}/$cue")
                     }
                 }
             }.onFailure { err ->
                 Log.w(TAG, "Failed preparing sound theme ${theme.id}: ${err.message}")
             }
+        }
+    }
+
+    private fun loadCueSample(pool: SoundPool, theme: OrbitSoundTheme, cue: OrbitSoundCue): Int {
+        val assetPath = OrbitBundledSoundPacks.assetPathFor(theme, cue)
+        if (assetPath != null) {
+            val directId = runCatching {
+                appContext.assets.openFd(assetPath).use { afd ->
+                    pool.load(afd, 1)
+                }
+            }.getOrNull()
+            if (directId != null && directId > 0) {
+                return directId
+            }
+
+            // Fallback if an asset happens to be compressed inside a repackaged APK.
+            val fallbackFile = File(cacheDir, "asset_${theme.id}_${cue.name.lowercase()}.wav")
+            if (!fallbackFile.exists() || fallbackFile.length() <= 44L) {
+                val bytes = appContext.assets.open(assetPath).use { it.readBytes() }
+                writeFileAtomically(fallbackFile, bytes)
+            }
+            return pool.load(fallbackFile.absolutePath, 1)
+        }
+
+        val wavFile = File(cacheDir, "v1_${theme.id}_${cue.name.lowercase()}.wav")
+        if (!wavFile.exists() || wavFile.length() <= 44L) {
+            val bytes = OrbitSoundSynthesizer.synthesizeWav(theme, cue)
+            writeFileAtomically(wavFile, bytes)
+        }
+        return pool.load(wavFile.absolutePath, 1)
+    }
+
+    private fun writeFileAtomically(target: File, bytes: ByteArray) {
+        val tmpFile = File(cacheDir, "${target.name}.tmp")
+        tmpFile.writeBytes(bytes)
+        if (!tmpFile.renameTo(target)) {
+            target.writeBytes(bytes)
+            tmpFile.delete()
         }
     }
 

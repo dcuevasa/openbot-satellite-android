@@ -905,11 +905,12 @@ class PinboardNoteCardView(
     override fun bindSlotAndRuntime(slot: WidgetSlotConfig, runtime: OrbitWidgetRuntimeSnapshot) {
         super.bindSlotAndRuntime(slot, runtime)
         val cfg = currentSlotConfig
-        eyebrowView.text = cfg.getString("title", "PINBOARD").uppercase(Locale.US)
-        val badge = cfg.getString("badge", "Pinned")
-        val highlight = cfg.getBoolean("accentBorder", false)
+        val pushed = runtime.pinboardOverrides[slot.slotId] ?: runtime.pinboardOverrides["*"]
+        eyebrowView.text = (pushed?.title ?: cfg.getString("title", "PINBOARD")).uppercase(Locale.US)
+        val badge = pushed?.badge ?: cfg.getString("badge", "Pinned")
+        val highlight = pushed?.accentBorder ?: cfg.getBoolean("accentBorder", false)
         setBadgeText(badge, if (highlight) accentPreset.primaryArgb else AmbientColors.TEXT_SECONDARY)
-        noteBodyView.text = cfg.getString("body", "Edit this note in Customize > Deck.")
+        noteBodyView.text = pushed?.body ?: cfg.getString("body", "Edit this note in Customize > Deck.")
         alertBorderArgb = if (highlight) accentPreset.primaryArgb else null
         cardDrawable.updateStyle(
             accentPreset.primaryArgb,
@@ -1046,7 +1047,11 @@ class TimersAgendaCardView(
             populatePresets(profile)
         }
         agendaRows = currentSlotConfig.getInt("agendaRows", 2).coerceIn(0, 2)
-        bindAgenda(defaultAgenda())
+        val items = if (runtime.hasLiveAgendaFeed) runtime.agendaFeed else defaultAgenda()
+        if (runtime.hasLiveAgendaFeed && !isTimerRunning) {
+            setBadgeText("Gateway • Live", accentPreset.primaryArgb)
+        }
+        bindAgenda(items)
     }
 
     private fun defaultAgenda(): List<AgendaItemFeed> = listOf(
@@ -1133,6 +1138,10 @@ class TimersAgendaCardView(
             handler.removeCallbacks(tickRunnable)
         }
         renderTimerZone()
+    }
+
+    fun stopTimerFromExternal() {
+        if (isTimerRunning) stopTimer()
     }
 
     private fun stopTimer() {

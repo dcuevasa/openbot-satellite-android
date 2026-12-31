@@ -81,6 +81,19 @@ class AmbientPreferencesCodecTest {
     }
 
     @Test
+    fun schemaV1PreferencesMigrateDefaultSoundPackAndAddHubRailItem() {
+        val v1DefaultJson = """{"preferredTier":"TIER_2_HIGH_CRAFT","soundTheme":"orbit_glass","visibleTopRailItems":["wake","simulate","alerts"]}"""
+        val migrated = AmbientPreferencesCodec.decode(v1DefaultJson)
+        assertEquals(OrbitSoundTheme.KENNEY_INTERFACE, migrated.soundTheme)
+        assertTrue("hub" in migrated.visibleTopRailItems)
+
+        val v1ExplicitSynthJson = """{"soundTheme":"velvet_pulse","visibleTopRailItems":["wake"]}"""
+        val preserved = AmbientPreferencesCodec.decode(v1ExplicitSynthJson)
+        assertEquals(OrbitSoundTheme.VELVET_PULSE, preserved.soundTheme)
+        assertTrue("hub" in preserved.visibleTopRailItems)
+    }
+
+    @Test
     fun malformedJsonFallsBackCleanlyToDefaults() {
         val decoded = AmbientPreferencesCodec.decode("{not-valid-json")
         assertEquals(PerformanceTier.TIER_1_BALANCED, decoded.preferredTier)

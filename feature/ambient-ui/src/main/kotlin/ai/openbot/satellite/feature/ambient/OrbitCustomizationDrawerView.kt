@@ -25,6 +25,7 @@ import android.graphics.drawable.LayerDrawable
 import android.os.Handler
 import android.os.Looper
 import android.text.InputFilter
+import android.text.InputType
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -319,6 +320,7 @@ class OrbitCustomizationDrawerView(
                                 title = "Top Rail Elements",
                                 options = listOf(
                                     SelectOption("wake", "Wake Phrase"),
+                                    SelectOption("hub", "Hub Status"),
                                     SelectOption("simulate", "Simulate Pill"),
                                     SelectOption("alerts", "Alerts")
                                 ),
@@ -348,7 +350,7 @@ class OrbitCustomizationDrawerView(
                             ToggleControl(
                                 key = "soundEffectsEnabled",
                                 title = "Sound Effects",
-                                subtitle = "Optional glass & harmonic earcons (0 Hz idle)",
+                                subtitle = "Kenney CC0 studio UI pack & optional synth earcons (0 Hz idle)",
                                 defaultValue = true
                             ),
                             SingleSelectControl(
@@ -360,6 +362,13 @@ class OrbitCustomizationDrawerView(
                                 defaultOptionId = OrbitSoundTheme.DEFAULT.id,
                                 presentation = SelectPresentation.CARDS,
                                 visibilityRule = SettingVisibilityRule("soundEffectsEnabled", equalsValue = "true")
+                            ),
+                            InfoBannerControl(
+                                key = "sound_pack_license_info",
+                                title = "Pack Attribution",
+                                body = "Kenney Interface Sounds 1.0 • CC0 1.0 Public Domain (kenney.nl)",
+                                tone = InfoTone.NORMAL,
+                                visibilityRule = SettingVisibilityRule("soundTheme", equalsValue = OrbitSoundTheme.KENNEY_INTERFACE.id)
                             ),
                             IntStepperControl(
                                 key = "soundVolumePercent",
@@ -903,17 +912,29 @@ class OrbitCustomizationDrawerView(
         onValueChanged: (key: String, value: String) -> Unit,
         onAction: (actionId: String) -> Unit
     ) {
+        val resolvedValues = LinkedHashMap(currentValues)
+        controls.forEach { ctrl ->
+            if (!resolvedValues.containsKey(ctrl.key)) {
+                when (ctrl) {
+                    is ToggleControl -> resolvedValues[ctrl.key] = ctrl.defaultValue.toString()
+                    is SingleSelectControl -> resolvedValues[ctrl.key] = ctrl.defaultOptionId
+                    is IntStepperControl -> resolvedValues[ctrl.key] = ctrl.defaultValue.toString()
+                    is TextControl -> if (!ctrl.isSecret) resolvedValues[ctrl.key] = ctrl.defaultValue
+                    else -> Unit
+                }
+            }
+        }
         controls.forEach { control ->
             val rule = control.visibilityRule
-            if (rule != null && !rule.isSatisfied(currentValues)) {
+            if (rule != null && !rule.isSatisfied(resolvedValues)) {
                 return@forEach
             }
             when (control) {
-                is ToggleControl -> renderToggleControl(container, control, currentValues, onValueChanged)
-                is SingleSelectControl -> renderSingleSelectControl(container, control, currentValues, onValueChanged)
-                is MultiSelectControl -> renderMultiSelectControl(container, control, currentValues, onValueChanged)
-                is IntStepperControl -> renderIntStepperControl(container, control, currentValues, onValueChanged)
-                is TextControl -> renderTextControl(container, control, currentValues, onValueChanged)
+                is ToggleControl -> renderToggleControl(container, control, resolvedValues, onValueChanged)
+                is SingleSelectControl -> renderSingleSelectControl(container, control, resolvedValues, onValueChanged)
+                is MultiSelectControl -> renderMultiSelectControl(container, control, resolvedValues, onValueChanged)
+                is IntStepperControl -> renderIntStepperControl(container, control, resolvedValues, onValueChanged)
+                is TextControl -> renderTextControl(container, control, resolvedValues, onValueChanged)
                 is InfoBannerControl -> renderInfoBannerControl(container, control)
                 is ActionControl -> renderActionControl(container, control, onAction)
             }
@@ -1200,7 +1221,7 @@ class OrbitCustomizationDrawerView(
         currentValues: Map<String, String>,
         onValueChanged: (String, String) -> Unit
     ) {
-        val current = currentValues[control.key] ?: control.defaultValue
+        val current = if (control.isSecret) control.defaultValue else (currentValues[control.key] ?: control.defaultValue)
         container.addView(makeSectionLabel(control.title.uppercase(Locale.US)))
 
         val valueRow = LinearLayout(context).apply {
@@ -1212,8 +1233,13 @@ class OrbitCustomizationDrawerView(
                 bottomMargin = dp(5)
             }
         }
+        val displayText = if (control.isSecret) {
+            current.ifBlank { "(Not set in Keystore)" }
+        } else {
+            current.ifBlank { control.placeholder.ifBlank { "(Default)" } }
+        }
         valueRow.addView(TextView(context).apply {
-            text = current.ifBlank { control.placeholder.ifBlank { "(Default)" } }
+            text = displayText
             textSize = 12f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -1221,7 +1247,7 @@ class OrbitCustomizationDrawerView(
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
         valueRow.addView(
-            makePill("✎ Custom…") { showTextEditDialog(control, current, onValueChanged) }
+            makePill(if (control.isSecret) "🔐 Set…" else "✎ Custom…") { showTextEditDialog(control, current, onValueChanged) }
         )
         container.addView(valueRow)
 
@@ -1322,19 +1348,33 @@ class OrbitCustomizationDrawerView(
         onValueChanged: (String, String) -> Unit
     ) {
         val input = EditText(context).apply {
-            setText(currentValue)
-            hint = control.placeholder
+            if (control.isSecret) {
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                setText("")
+                hint = control.placeholder.ifBlank { "Enter secret (stored in Keystore)" }
+            } else {
+                setText(currentValue)
+                hint = control.placeholder
+            }
             filters = arrayOf(InputFilter.LengthFilter(control.maxLength))
             setSelection(text.length)
         }
-        AlertDialog.Builder(context)
+        val builder = AlertDialog.Builder(context)
             .setTitle(control.title)
             .setView(input)
-            .setPositiveButton("Apply") { _, _ ->
-                onValueChanged(control.key, input.text.toString().trim())
+            .setPositiveButton(if (control.isSecret) "Save to Keystore" else "Apply") { _, _ ->
+                val entered = input.text.toString().trim()
+                if (!control.isSecret || entered.isNotEmpty()) {
+                    onValueChanged(control.key, entered)
+                }
             }
             .setNegativeButton("Cancel", null)
-            .show()
+        if (control.isSecret && currentValue.isNotBlank()) {
+            builder.setNeutralButton("Clear") { _, _ ->
+                onValueChanged(control.key, "")
+            }
+        }
+        builder.show()
     }
 
     private fun makeTabChip(label: String, selected: Boolean, onClick: () -> Unit): TextView =

@@ -21,7 +21,7 @@ android {
     }
 
     androidResources {
-        noCompress += "tflite"
+        noCompress += listOf("tflite", "wav")
     }
 
     buildTypes {
@@ -51,5 +51,6 @@ dependencies {
     implementation(project(":feature:voice-local"))
     implementation(project(":feature:protocol-ha"))
     implementation(project(":feature:protocol-openbot"))
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     testImplementation("junit:junit:4.13.2")
 }
