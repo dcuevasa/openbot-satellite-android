@@ -257,9 +257,11 @@ object PairingStore {
 
     /** True when saving would drop API keys that belong to a different, previously set API origin. */
     fun replacesApiOrigin(previousApiUrl: String, config: PairingConfig): Boolean {
-        val previous = previousApiUrl.originForComparison()
-        return previous != config.apiUrl?.originForComparison()
+        return endpointOriginChanged(previousApiUrl, config.apiUrl.orEmpty())
     }
+
+    fun endpointOriginChanged(previousUrl: String, nextUrl: String): Boolean =
+        previousUrl.originForComparison() != nextUrl.originForComparison()
 
     /**
      * Second phase of pairing, after the probe. The candidate token is stored only if the Gateway
@@ -272,9 +274,9 @@ object PairingStore {
         token: String,
         previousApiUrl: String,
         vault: SecretVault,
-        now: Instant = Instant.now()
+        clock: () -> Instant = { Instant.now() }
     ): Map<String, String>? {
-        if (result != PairingProbeResult.CONNECTED || config.isExpired(now)) return null
+        if (result != PairingProbeResult.CONNECTED || config.isExpired(clock())) return null
         val acceptedToken = cleanToken(token) ?: return null
 
         synchronized(vault) {
@@ -289,6 +291,7 @@ object PairingStore {
                     secretsToCommit[slot] = null
                 }
             }
+            if (config.isExpired(clock())) return null
             secretsToCommit[SecretKeys.GATEWAY_TOKEN] = acceptedToken
             vault.putSecrets(secretsToCommit)
         }
@@ -302,14 +305,20 @@ object PairingStore {
 
     /** Drop API credentials before an edited URL can route them to a new origin. */
     fun forgetApiCredentialsForEndpoint(endpointKey: String, vault: SecretVault) {
-        val slots = when (endpointKey) {
-            HubSettingKeys.OPENAI_BASE_URL -> apiCredentialSlots
-            HubSettingKeys.STT_BASE_URL_OVERRIDE -> listOf(SecretKeys.OPENAI_API_KEY, SecretKeys.STT_API_KEY)
-            HubSettingKeys.LLM_BASE_URL_OVERRIDE -> listOf(SecretKeys.OPENAI_API_KEY, SecretKeys.LLM_API_KEY)
-            HubSettingKeys.TTS_BASE_URL_OVERRIDE -> listOf(SecretKeys.OPENAI_API_KEY, SecretKeys.TTS_API_KEY)
-            else -> emptyList()
-        }
+        forgetSlots(apiCredentialSlotsForEndpoint(endpointKey), vault)
+    }
+
+    /** Clear credentials as part of accepting any API/stage origin change. */
+    fun clearApiCredentialsForOriginChange(
+        endpointKey: String,
+        previousUrl: String,
+        nextUrl: String,
+        vault: SecretVault
+    ): Boolean {
+        val slots = apiCredentialSlotsForEndpoint(endpointKey)
+        if (slots.isEmpty() || !endpointOriginChanged(previousUrl, nextUrl)) return false
         forgetSlots(slots, vault)
+        return true
     }
 
     /** Removes the token from every Gateway or legacy API-key slot that contains it. */
@@ -353,6 +362,14 @@ object PairingStore {
         }
     }
 
+    private fun apiCredentialSlotsForEndpoint(endpointKey: String): List<String> = when (endpointKey) {
+        HubSettingKeys.OPENAI_BASE_URL -> apiCredentialSlots
+        HubSettingKeys.STT_BASE_URL_OVERRIDE -> listOf(SecretKeys.OPENAI_API_KEY, SecretKeys.STT_API_KEY)
+        HubSettingKeys.LLM_BASE_URL_OVERRIDE -> listOf(SecretKeys.OPENAI_API_KEY, SecretKeys.LLM_API_KEY)
+        HubSettingKeys.TTS_BASE_URL_OVERRIDE -> listOf(SecretKeys.OPENAI_API_KEY, SecretKeys.TTS_API_KEY)
+        else -> emptyList()
+    }
+
     private fun String.originForComparison(): String? =
         if (isBlank()) null else PairingConfigParser.origin(this) ?: this
 }
@@ -361,6 +378,18 @@ enum class PairingProbeResult { CONNECTED, TOKEN_REJECTED, UNREACHABLE }
 
 /** One real round trip: upgrade with the token, send `hello`, and require `auth.ok`. */
 object PairingProbe {
+    /** Recheck unsigned freshness immediately before starting the network probe. */
+    suspend fun probe(
+        client: OkHttpClient,
+        config: PairingConfig,
+        token: String,
+        timeoutMs: Long = 8_000L,
+        clock: () -> Instant = { Instant.now() }
+    ): PairingProbeResult? {
+        if (config.isExpired(clock())) return null
+        return probe(client, config.gatewayUrl, token, timeoutMs)
+    }
+
     suspend fun probe(
         client: OkHttpClient,
         gatewayUrl: String,

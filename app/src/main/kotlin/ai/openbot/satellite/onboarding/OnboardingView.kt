@@ -568,7 +568,11 @@ class OnboardingView(
                     return@launch
                 }
                 val result = withContext(Dispatchers.IO) {
-                    PairingProbe.probe(httpClient, current.gatewayUrl, candidate ?: return@withContext PairingProbeResult.UNREACHABLE)
+                    PairingProbe.probe(httpClient, current, candidate ?: return@withContext null)
+                }
+                if (result == null) {
+                    expired()
+                    return@launch
                 }
                 probing = false
                 if (current.isExpired()) {
@@ -668,31 +672,30 @@ class OnboardingView(
     private fun runTest() {
         val status = testStatus ?: return
         val current = config
-        val url = current?.gatewayUrl
         val token = host.vault.getSecret(SecretKeys.GATEWAY_TOKEN)
-        if (url == null || token == null) {
+        val previousGatewayUrl = host.savedPairing()?.gatewayUrl
+        if (current == null || token == null) {
             status.text = "No accepted token is stored. Choose Edit endpoint and enter it again."
             return
         }
-        if (current?.isExpired() == true) {
+        if (current.isExpired()) {
             status.text = PairingError.EXPIRED.message
             return
         }
         status.text = "Connecting\u2026"
-        val previousGatewayUrl = host.savedPairing()?.gatewayUrl
         work?.cancel()
         work = scope.launch {
-            if (current?.isExpired() == true) {
+            if (current.isExpired()) {
                 status.text = PairingError.EXPIRED.message
                 return@launch
             }
-            val result = withContext(Dispatchers.IO) { PairingProbe.probe(httpClient, url, token) }
-            if (current?.isExpired() == true) {
+            val result = withContext(Dispatchers.IO) { PairingProbe.probe(httpClient, current, token) }
+            if (result == null || current.isExpired()) {
                 status.text = PairingError.EXPIRED.message
                 return@launch
             }
             if (result == PairingProbeResult.TOKEN_REJECTED) {
-                PairingStore.forgetRejectedGatewayToken(token, url, previousGatewayUrl, host.vault)
+                PairingStore.forgetRejectedGatewayToken(token, current.gatewayUrl, previousGatewayUrl, host.vault)
                 status.text = "The stored token was not accepted. Your saved pairing was left unchanged."
                 return@launch
             }

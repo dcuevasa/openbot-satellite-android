@@ -218,11 +218,35 @@ class PairingTest {
             "candidate-token",
             "",
             vault,
-            now = Instant.parse("2027-01-01T00:02:00Z")
+            clock = { Instant.parse("2027-01-01T00:02:00Z") }
         )
 
         assertNull(settings)
         assertTrue(vault.allKnownValues().isEmpty())
+    }
+
+    @Test
+    fun expiryCrossingDuringVaultReadsPreventsSecretCommit() {
+        val reviewed = config.copy(expiresAt = Instant.parse("2027-01-01T00:01:00Z"))
+        var clockCalls = 0
+        val vault = InMemorySecretVault(mapOf(SecretKeys.GATEWAY_TOKEN to "working-token"))
+
+        val settings = PairingStore.commit(
+            reviewed,
+            PairingProbeResult.CONNECTED,
+            "candidate-token",
+            "",
+            vault,
+            clock = {
+                clockCalls++
+                if (clockCalls == 1) Instant.parse("2027-01-01T00:00:59Z")
+                else Instant.parse("2027-01-01T00:01:00Z")
+            }
+        )
+
+        assertNull(settings)
+        assertEquals(2, clockCalls)
+        assertEquals("working-token", vault.getSecret(SecretKeys.GATEWAY_TOKEN))
     }
 
     @Test
@@ -278,6 +302,40 @@ class PairingTest {
             SecretKeys.LLM_API_KEY,
             SecretKeys.TTS_API_KEY
         ).forEach { assertNull(it, vault.getSecret(it)) }
+    }
+
+    @Test
+    fun invalidPriorApiOriginIsTreatedAsAReplacement() {
+        assertTrue(PairingStore.replacesApiOrigin("not a URL", config))
+    }
+
+    @Test
+    fun typedApiOriginEditFromUnsetOrInvalidOriginClearsEveryApiCredential() {
+        listOf("", "not a URL").forEach { previousUrl ->
+            val vault = InMemorySecretVault(
+                mapOf(
+                    SecretKeys.OPENAI_API_KEY to "openai-key",
+                    SecretKeys.STT_API_KEY to "stt-key",
+                    SecretKeys.LLM_API_KEY to "llm-key",
+                    SecretKeys.TTS_API_KEY to "tts-key"
+                )
+            )
+
+            assertTrue(
+                PairingStore.clearApiCredentialsForOriginChange(
+                    HubSettingKeys.OPENAI_BASE_URL,
+                    previousUrl,
+                    "https://new-api.example/v1",
+                    vault
+                )
+            )
+            listOf(
+                SecretKeys.OPENAI_API_KEY,
+                SecretKeys.STT_API_KEY,
+                SecretKeys.LLM_API_KEY,
+                SecretKeys.TTS_API_KEY
+            ).forEach { assertNull(it, vault.getSecret(it)) }
+        }
     }
 
     @Test
@@ -357,6 +415,30 @@ class PairingTest {
             assertEquals(PairingProbeResult.UNREACHABLE, probe())
         }
         assertEquals(PairingProbeResult.UNREACHABLE, PairingProbe.probe(OkHttpClient(), "ws://192.0.2.1/ws", "t"))
+    }
+
+    @Test
+    fun expiryCrossingAfterReviewPreventsProbeFromStarting() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            val reviewed = PairingConfig(
+                null,
+                "ws://127.0.0.1:${server.port}/ws",
+                null,
+                Instant.parse("2027-01-01T00:01:00Z")
+            )
+
+            val result = PairingProbe.probe(
+                OkHttpClient(),
+                reviewed,
+                "candidate-token",
+                timeoutMs = 1_000L,
+                clock = { Instant.parse("2027-01-01T00:02:00Z") }
+            )
+
+            assertNull(result)
+            assertEquals(0, server.requestCount)
+        }
     }
 
     @Test
