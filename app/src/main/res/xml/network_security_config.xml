@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <!-- Trust system CAs (TLS 1.3 on minSdk 29+) while allowing user-configured LAN/Tailscale ws:// & http:// endpoints. -->
+    <!-- Trust system CAs (TLS 1.3 on minSdk 29+). Cleartext stays permitted here because
+         domain-config cannot express private IP ranges; the app enforces them in
+         CleartextPolicy (:core:contracts). See docs/ARCHITECTURE.md. -->
     <base-config cleartextTrafficPermitted="true">
         <trust-anchors>
             <certificates src="system" />

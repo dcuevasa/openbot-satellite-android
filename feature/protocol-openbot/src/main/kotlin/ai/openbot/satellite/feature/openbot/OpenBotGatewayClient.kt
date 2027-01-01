@@ -250,7 +250,7 @@ class OpenBotGatewayClient(
             if (backoffPolicy.currentAttempt() > 0) GatewayLinkState.RECONNECTING_BACKOFF else GatewayLinkState.CONNECTING,
             null
         )
-        val wsClient = baseHttpClient.newBuilder()
+        val wsClient = baseHttpClient.forEndpoint(config.endpointUrl).newBuilder()
             .pingInterval(config.heartbeatIntervalSec.coerceAtLeast(10).toLong(), TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)
             .build()

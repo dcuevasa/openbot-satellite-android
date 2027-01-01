@@ -1309,12 +1309,16 @@ class ApplianceHealthCardView(
             idx += 2
         }
 
+        val notices = listOf(feed.activeAlerts.joinToString(", "), feed.unencryptedWarning).filter { it.isNotEmpty() }
+        alertBanner.maxLines = notices.size.coerceAtLeast(1)
+        alertBanner.setTextColor(
+            if (feed.activeAlerts.isEmpty()) AmbientColors.STATE_WARNING else AmbientColors.STATE_CRITICAL
+        )
+        alertBanner.text = notices.joinToString("\n") { "⚠ $it" }
+        alertBanner.visibility = if (notices.isEmpty()) View.GONE else View.VISIBLE
         if (feed.activeAlerts.isNotEmpty()) {
-            alertBanner.visibility = View.VISIBLE
-            alertBanner.text = "⚠ ${feed.activeAlerts.joinToString(", ")}"
             alertBorderArgb = if (feed.hasCriticalAlert) AmbientColors.STATE_CRITICAL else AmbientColors.STATE_WARNING
         } else {
-            alertBanner.visibility = View.GONE
             alertBorderArgb = null
         }
         cardDrawable.updateStyle(accentPreset.primaryArgb, accentPreset.glowArgb, focusFraction, nightDim, enableTier2Glow, alertBorderArgb)

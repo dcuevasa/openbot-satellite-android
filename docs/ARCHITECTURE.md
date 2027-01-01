@@ -325,6 +325,9 @@ Independent user overrides: `panelType` (`OLED`/`LCD`), `activeAnimationFps`, `p
 
 ## 10. Security, Privacy & License Hygiene
 
+> **Cleartext policy (HIGH-1 residual, decided 2027-01-01).** The platform network security config permits cleartext because Android domain-config cannot express private IP ranges for user-entered endpoints. Enforcement happens in the app: `CleartextPolicy` (`:core:contracts`) allows `ws://` and `http://` only when every resolved address is loopback, RFC1918, link-local, IPv6 ULA, or Tailscale (100.64/10, fd7a:115c:a1e0::/48). It checks at connect time through an OkHttp `Dns` wrapper and on every redirect. All other hosts require TLS. Accepted cleartext endpoints show a persistent warning. Home Assistant stays stricter: its token goes over TLS only, with a warned opt-in for loopback or Tailscale. Residual risk: devices on the same LAN can read cleartext traffic to private hosts. Users who need confidentiality should use TLS or Tailscale.
+
+
 ### 10.1 Security & Privacy Controls
 - **Network isolation:** Tailscale ACLs (or LAN firewall rules) restrict `tag:voice-node` phones to reach only the Phone Gateway port (and HA if directly paired later). Zero public internet endpoints; `android:allowBackup="false"` prevents adb/cloud backup leakage; native platform **TLS 1.3** (`minSdk 29+`).
 - **Keystore-only secrets:** Gateway device bearer token (provisioned via one-time QR code), OpenAI API keys, and future ESPHome `noise_psk` / optional direct HA token live solely in **Android Keystore**-backed encrypted storage. Per-device tokens are individually revocable from OpenBot/Gateway.

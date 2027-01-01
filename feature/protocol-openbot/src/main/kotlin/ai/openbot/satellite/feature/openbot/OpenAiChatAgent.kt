@@ -94,7 +94,7 @@ class OpenAiChatAgent(
             requestBuilder.header("Authorization", "Bearer $key")
         }
 
-        httpClient.newCall(requestBuilder.build()).execute().use { response ->
+        httpClient.forEndpoint(endpoint).newCall(requestBuilder.build()).execute().use { response ->
             val contentType = response.header("Content-Type").orEmpty()
             if (!response.isSuccessful) {
                 val errBody = response.body?.string().orEmpty()

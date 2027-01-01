@@ -63,7 +63,7 @@ class OpenAiSttProvider(
             }
 
             try {
-                httpClient.newCall(requestBuilder.build()).execute().use { response ->
+                httpClient.forEndpoint(endpoint).newCall(requestBuilder.build()).execute().use { response ->
                     val rawBody = response.body?.string().orEmpty()
                     if (!response.isSuccessful) {
                         val safeBody = CredentialRedactor.redact(rawBody.take(240), knownSecretsProvider())

@@ -2,6 +2,7 @@ package ai.openbot.satellite
 
 import ai.openbot.satellite.core.contracts.ActionControl
 import ai.openbot.satellite.core.contracts.AssistantSessionState
+import ai.openbot.satellite.core.contracts.CleartextPolicy
 import ai.openbot.satellite.core.contracts.CustomizationSectionDescriptor
 import ai.openbot.satellite.core.contracts.CustomizationSectionProvider
 import ai.openbot.satellite.core.contracts.GatewayLinkState
@@ -31,7 +32,9 @@ import ai.openbot.satellite.feature.ambient.OrbitAmbientCallbacks
 import ai.openbot.satellite.feature.ambient.OrbitAmbientHostView
 import ai.openbot.satellite.feature.ambient.SetupReadinessFeed
 import ai.openbot.satellite.feature.ambient.WeatherFeed
+import ai.openbot.satellite.feature.ha.HaIntegrationSettings
 import ai.openbot.satellite.feature.ha.HaSettingKeys
+import ai.openbot.satellite.feature.openbot.cleartextEndpointLabels
 import ai.openbot.satellite.feature.openbot.HubBackendMode
 import ai.openbot.satellite.feature.openbot.HubBackendSettings
 import ai.openbot.satellite.feature.openbot.HubSettingKeys
@@ -83,6 +86,14 @@ import android.widget.Toast
  * [OrbitAmbientHostView] while keeping the top-left 120×120 dp 5-tap admin
  * escape hotspot permanently anchored at root window coordinates.
  */
+private val ENDPOINT_URL_KEYS = setOf(
+    HubSettingKeys.GATEWAY_WS_URL,
+    HubSettingKeys.OPENAI_BASE_URL,
+    HubSettingKeys.STT_BASE_URL_OVERRIDE,
+    HubSettingKeys.LLM_BASE_URL_OVERRIDE,
+    HubSettingKeys.TTS_BASE_URL_OVERRIDE
+)
+
 class MainActivity : Activity(), OrbitAmbientCallbacks {
 
     private lateinit var kioskController: AndroidKioskController
@@ -493,7 +504,8 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
                 linkStatus = linkSuffix,
                 voiceRuntimeSummary = voiceSummary,
                 gatewayLinkState = voiceTelemetry.hubLinkState,
-                gatewayStatusLabel = voiceTelemetry.hubStatusLabel
+                gatewayStatusLabel = voiceTelemetry.hubStatusLabel,
+                unencryptedWarning = unencryptedWarning(prefs.moduleSettings)
             )
         } else {
             ApplianceHealthFeed(
@@ -503,7 +515,8 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
                 linkStatus = linkSuffix,
                 voiceRuntimeSummary = voiceSummary,
                 gatewayLinkState = voiceTelemetry.hubLinkState,
-                gatewayStatusLabel = voiceTelemetry.hubStatusLabel
+                gatewayStatusLabel = voiceTelemetry.hubStatusLabel,
+                unencryptedWarning = unencryptedWarning(prefs.moduleSettings)
             )
         }
 
@@ -511,6 +524,34 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
             VisualTuningConfig.forTier(tier = effectiveTier, panelType = prefs.panelType)
         )
         ambientHostView.updateApplianceHealth(healthFeed)
+    }
+
+    private fun unencryptedWarning(moduleSettings: Map<String, String>): String {
+        val ha = HaIntegrationSettings.fromModuleSettings(moduleSettings)
+        val names = HubBackendSettings.fromModuleSettings(moduleSettings).cleartextEndpointLabels() +
+            listOfNotNull("Home Assistant".takeIf {
+                ha.enabled && ha.allowInsecureLocal && CleartextPolicy.isCleartext(ha.wsUrl)
+            })
+        return if (names.isEmpty()) "" else "${CleartextPolicy.WARNING}: ${names.joinToString(", ")}"
+    }
+
+    /** Refuses cleartext URLs that leave the LAN; host names are resolved off the main thread. */
+    private fun saveEndpointUrl(key: String, url: String) {
+        if (!CleartextPolicy.isCleartext(url)) {
+            ambientHostView.updatePreferenceFromExtension(key, url)
+            return
+        }
+        Thread {
+            val error = CleartextPolicy.errorFor(url)
+            runOnUiThread {
+                if (error == null) {
+                    ambientHostView.updatePreferenceFromExtension(key, url)
+                } else {
+                    Toast.makeText(this, "Not saved. $error", Toast.LENGTH_LONG).show()
+                }
+                ambientHostView.refreshCustomizationDrawer()
+            }
+        }.start()
     }
 
     // OrbitAmbientCallbacks
@@ -549,12 +590,14 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
                     "Loading (${t.lastError ?: "pending"})"
                 }
                 val ttsLabel = if (t.isSystemTtsReady) "Android TTS ready" else "Offline caption/tone fallback"
-                val statusTone = when (t.hubLinkState) {
+                val cleartext = unencryptedWarning(ambientHostView.currentPreferences().moduleSettings)
+                val statusTone = if (cleartext.isNotEmpty()) InfoTone.WARNING else when (t.hubLinkState) {
                     GatewayLinkState.AUTH_ERROR -> InfoTone.CRITICAL
                     GatewayLinkState.OFFLINE_DEGRADED, GatewayLinkState.RECONNECTING_BACKOFF -> InfoTone.WARNING
                     else -> if (t.isMicMuted) InfoTone.WARNING else InfoTone.ACCENT
                 }
                 val statusBody = buildString {
+                    if (cleartext.isNotEmpty()) append("⚠ $cleartext\n")
                     append("• Hub Link: ${t.hubStatusLabel}")
                     if (!t.hubDetail.isNullOrBlank()) append(" (${t.hubDetail})")
                     append("\n• Routing: ${t.hubBackendSummary}")
@@ -989,6 +1032,10 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
                 }
                 if (key == HaSettingKeys.ENABLED && newValue.toBooleanStrictOrNull() == false) {
                     ambientHostView.setSlotEnabledFromExtension(AmbientUiDefaults.SLOT_SMART_HOME, false)
+                }
+                if (key in ENDPOINT_URL_KEYS) {
+                    saveEndpointUrl(key, newValue)
+                    return
                 }
                 ambientHostView.updatePreferenceFromExtension(key, newValue)
             }

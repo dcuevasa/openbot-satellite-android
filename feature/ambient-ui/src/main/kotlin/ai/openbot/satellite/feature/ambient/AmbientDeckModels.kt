@@ -438,7 +438,8 @@ data class ApplianceHealthFeed(
     val linkStatus: String = "Standalone",
     val voiceRuntimeSummary: String = "",
     val gatewayLinkState: GatewayLinkState = GatewayLinkState.DISABLED_LOCAL_ONLY,
-    val gatewayStatusLabel: String = "Local M3"
+    val gatewayStatusLabel: String = "Local M3",
+    val unencryptedWarning: String = ""
 ) {
     val isThermallyThrottled: Boolean
         get() = effectiveTier.ordinal < baseTier.ordinal

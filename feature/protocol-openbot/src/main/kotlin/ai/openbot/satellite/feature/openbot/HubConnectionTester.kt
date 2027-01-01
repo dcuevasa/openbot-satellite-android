@@ -73,7 +73,7 @@ class HubConnectionTester(
         knownSecrets: Collection<String>
     ): Pair<Boolean, String> {
         val started = SystemClock.elapsedRealtime()
-        val client = httpClient.newBuilder()
+        val client = httpClient.forEndpoint(wsUrl).newBuilder()
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(5, TimeUnit.SECONDS)
             .build()
@@ -113,7 +113,7 @@ class HubConnectionTester(
     ): Pair<Boolean, String> {
         val url = StageEndpointResolver.resolveOpenAiEndpoint(baseUrl, "models")
         val started = SystemClock.elapsedRealtime()
-        val client = httpClient.newBuilder()
+        val client = httpClient.forEndpoint(url).newBuilder()
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(5, TimeUnit.SECONDS)
             .build()

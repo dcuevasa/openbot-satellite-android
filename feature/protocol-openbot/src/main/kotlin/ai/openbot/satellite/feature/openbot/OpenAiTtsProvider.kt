@@ -51,7 +51,7 @@ class OpenAiTtsProvider(
             }
 
             try {
-                httpClient.newCall(requestBuilder.build()).execute().use { response ->
+                httpClient.forEndpoint(endpoint).newCall(requestBuilder.build()).execute().use { response ->
                     val contentType = response.header("Content-Type")
                     val bytes = response.body?.bytes() ?: ByteArray(0)
                     if (!response.isSuccessful) {
