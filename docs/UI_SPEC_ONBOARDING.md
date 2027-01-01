@@ -1,0 +1,124 @@
+# OpenBot Orbit — First-Run Onboarding & Pairing UX
+
+## Scope and presentation
+
+Milestone 6 onboarding for a landscape-first Android 10+ appliance, implemented with classic Android Views and `Canvas` (no Compose). Keep the OLED-black Orbit visual language, readable floating panels, and low-luminance accents from the hub. Lock onboarding to `sensorLandscape`; lay out around system bars and `DisplayCutout` insets, never behind a camera hole. Use a two-column frame on wide displays: a 28% step rail and 72% active panel, with 24 dp minimum safe padding, 16 dp panel gutters, and a 48 dp minimum touch target. On narrow landscape displays, collapse the rail to a compact progress header. All form content remains vertically scrollable within the safe area.
+
+The flow is linear with Back/Continue and a persistent “Exit setup” action. Save progress after each completed step, but never display credentials in summaries. The five-tap top-left M1 admin/kiosk escape remains unchanged.
+
+## First-run screens
+
+### 1. Welcome & microphone
+
+**Title:** “Make this phone your Orbit”
+**Body:** “Orbit listens on-device for your wake phrase. After wake, your request may be sent to the endpoint you choose.”
+**Actions:** “Allow microphone” and “Continue without microphone”.
+
+Show a short rationale before invoking Android’s microphone runtime permission. If denied, continue with voice wake disabled and explain that it can be enabled in Hub & Voice settings. A permanent denial offers “Open app settings” and “Continue without microphone”; do not loop permission prompts.
+
+### 2. Wake phrase
+
+**Title:** “Choose a wake phrase”
+**Body:** “You can change this later in Hub & Voice.”
+**Choices:** “Okay Nabu” (default) and “Hey Jarvis”; each is a large selectable card with a selected state and accessible radio semantics. Store the selected bundled model ID, not a free-form phrase. If microphone access was declined, retain the choice but label it “Ready when microphone access is enabled.”
+
+### 3. Pair an endpoint
+
+**Title:** “Connect your Gateway”
+**Body:** “Scan a setup QR or import/paste an Orbit config. You’ll enter the bearer token separately.”
+**Actions:** “Scan QR code”, “Import config file”, “Paste config”, and “Enter bearer token” on the subsequent review form. Show a short privacy note: “The setup QR/config contains endpoint addresses only—not your bearer token.”
+
+- **Scan QR:** explain camera use, then request camera permission only after “Scan QR code”. CameraX preview has a centered scan frame, torch toggle, and “Import config instead”. Decode with ZXing core. On a permission denial, keep import/paste available; a denied camera must not block setup.
+- **Import config file:** use Android’s system document picker for `.orbitconfig` or `.json`; never request broad storage permission.
+- **Paste config:** offer a multiline paste field for the same JSON format. “Read config” parses it; never auto-connect on scan, import, or paste.
+- Successful parse opens review. Show endpoint role, normalized URL, and its security status; allow replacing/importing the config again. Token entry is a separate masked password field with paste support, a visibility toggle, and no clipboard-read automation.
+
+**Review actions:** “Save & test” and “Back”. Save the token only to Android Keystore-backed storage; exclude it from logs, analytics, backups, screenshots, accessibility announcements, and UI summaries. Do not place it in config/QR data or persist it in preferences/files. A saved cleartext endpoint must carry the persistent warning “Unencrypted (LAN/Tailscale)” on this screen and the Hub & Voice connection status.
+
+### 4. Test connection
+
+**Title:** “Test Orbit”
+**Primary action:** “Run connection test”.
+With microphone permission, offer “Speak a test” and display “Say: ‘Confirm Orbit is connected.’” Otherwise offer “Type a test” with the same phrase in a text field. Show progress as “Connecting…”, then one of:
+
+- **Connected:** “Gateway connected. Your endpoint is ready.”
+- **Offline/unreachable:** “Orbit couldn’t reach this endpoint. Check the address and network, or continue in Offline mode.” Actions: “Try again”, “Edit endpoint”, “Continue in Offline mode”.
+- **Authentication rejected:** “This bearer token was not accepted. Enter a current token and try again.” Return to the masked token field; do not keep a rejected token.
+- **Offline-mode typed exercise:** accept typed input and show the local `OFFLINE_DEGRADED` result only. Label it “Local test — Gateway still offline”; never imply that the endpoint connected or that a remote round trip succeeded. Preserve the endpoint as “Saved • Offline” only if the user explicitly chose “Save & test”; show retry and edit actions.
+
+Never show a success state based only on syntactic URL validation. Do not claim a spoken round trip when no Gateway is available.
+
+### 5. Optional HOME takeover
+
+**Title:** “Use Orbit as the home screen?”
+**Body:** “Optional. You can keep your current launcher and change this later.”
+**Actions:** “Set Orbit as home app” and “Not now”. Invoke the Android `ROLE_HOME` chooser; never silently take over HOME or enable device-owner/LockTask mode. Return to this screen if the user cancels the system chooser.
+
+### 6. Done
+
+**Title:** “Orbit is ready”
+Show wake phrase and microphone status, plus Gateway state (“Connected”, “Saved • Offline”, or “Not paired”) and cleartext warning when applicable. **Action:** “Open Orbit”. Link “Hub & Voice settings” for later changes.
+
+## Re-entry and editing
+
+Expose “Gateway connection”, “Wake phrase”, and “Microphone” under **Customize → Hub & Voice** and from the hub’s connection/status card. Re-entry opens the relevant screen without replaying onboarding. Editing an endpoint requires URL validation and an explicit save; a replacement token is committed to Keystore only after the user selects “Save & test”. On auth rejection, remove the rejected token from Keystore. “Disconnect” is a separate, clearly labeled action that requires confirmation; never clear a working connection merely by opening or backing out of the editor.
+
+## Import format and validation
+
+Use one compact UTF-8 JSON format for QR payloads and config files:
+
+```json
+{
+  "format": "openbot.orbit.pair",
+  "version": 1,
+  "name": "Home Gateway",
+  "expiresAt": "2027-01-01T00:00:00Z",
+  "endpoints": [
+    { "kind": "gateway", "url": "wss://orbit.example.ts.net/ws/satellite" },
+    { "kind": "api", "url": "https://orbit.example.ts.net" }
+  ]
+}
+```
+
+`format`, integer `version`, and `endpoints` are required; `name` and ISO-8601 UTC `expiresAt` are optional. `gateway` is required exactly once; `api` is optional and may appear at most once. Endpoint kinds outside this set are unsupported in M6. A config file uses this same JSON, named `.orbitconfig` or `.json`; QR encodes the JSON directly. Neither format accepts or carries a token. Reject embedded credential fields (including `token`, `bearerToken`, `authorization`, or URL user-info) rather than silently importing them. Do not support pairing codes or exchange flows in M6.
+
+Validate before saving or connecting:
+
+1. Accept UTF-8 JSON only; cap QR input at 8 KiB and config input at 64 KiB. Require the exact format marker and version `1`; reject malformed JSON, missing fields, duplicate endpoint kinds, extra endpoints, invalid timestamps, and expired `expiresAt` with distinct errors. Do not treat a missing expiry as expired.
+2. Require one to two endpoints. `gateway` accepts `ws://` or `wss://`; `api` accepts `http://` or `https://`. Require a valid absolute URL with host; reject fragments, user-info, unsupported schemes, whitespace/control characters, and blank paths only where the endpoint contract requires one. Normalize for display, but preserve valid path/query.
+3. Run `CleartextPolicy.errorFor()` off the main thread for every `http://` or `ws://` URL. Cleartext is allowed only if resolution succeeds and **every** resolved address is loopback, RFC1918, link-local, IPv6 ULA, or 100.64.0.0/10. Reject unresolved, mixed local/public, or public cleartext targets with the policy’s actionable “use HTTPS/WSS” reason. Accept HTTPS/WSS without this local-address restriction.
+4. Recheck cleartext resolution at connection time and on redirects; DNS change or a redirect to a disallowed address must block the request. Accepted cleartext remains visibly warned as “Unencrypted (LAN/Tailscale)”.
+5. Require a non-empty bearer token for “Save & test”; trim pasted outer whitespace, reject embedded whitespace/control characters, and never echo it in validation errors. Store only in Keystore-backed storage. On HTTP/WebSocket auth rejection, delete the rejected value and request a replacement.
+6. Make endpoint and token validation errors inline, associated with their fields, and retain non-secret form input after correction. Do not log raw QR/config contents, endpoint query secrets, or token values.
+
+## Error copy
+
+| Condition | Message and recovery |
+|---|---|
+| Bad/unsupported QR contents | “This isn’t a valid Orbit setup code. Scan another code or import a config file.” |
+| Unsupported schema version | “This setup code uses an unsupported version. Ask for a version 1 Orbit config.” |
+| Expired QR/config | “This setup code has expired. Ask for a current code or config.” |
+| Cleartext policy rejection | “This unencrypted address isn’t on a permitted local network. Use HTTPS/WSS or a loopback, private-LAN, link-local, ULA, or Tailscale address.” |
+| Invalid URL | “Enter a valid absolute Gateway/API URL using the supported protocol.” |
+| Invalid token | “Enter a bearer token without spaces or line breaks.” |
+| Missing camera permission | “Camera access is off. Import or paste a config instead, or enable camera access in app settings.” |
+| Endpoint unreachable | “Orbit couldn’t reach this endpoint. Check the address and network, or continue in Offline mode.” |
+| Token rejected | “This bearer token was not accepted. Enter a current token and try again.” |
+| Unsupported config endpoint kind | “This config includes an endpoint type not supported yet. Use a Gateway and optional API endpoint.” |
+
+## Accessibility
+
+Use the system font scale, clear heading hierarchy, high-contrast text, and concise persistent labels in addition to color/status icons. Make all actions at least 48×48 dp with visible focus and TalkBack order matching the step flow. Announce step changes, scan results, validation errors, connection progress, and terminal status through accessible live regions; avoid announcing every camera frame. Give wake-word cards radio-group semantics and scanner controls explicit labels. Keep focus in the form after validation errors and move it to the error summary after import failure. Mark the token input as password content, suppress its value from spoken feedback, and ensure show/hide state has an accessible label. Respect system font/display scaling without clipping the primary actions.
+
+## Acceptance and test cases
+
+- First launch follows mic permission → wake phrase → pairing → connection test → optional HOME choice → done; Back/Exit and process recreation preserve completed non-secret selections.
+- Okay Nabu is the default; Hey Jarvis is selectable. Denying mic permission still permits config import, token entry, and typed offline testing; voice wake remains visibly disabled.
+- A valid version 1 QR and equivalent file/pasted JSON produce the same review screen; scanning/import never connects automatically and no token is included in or read from the payload.
+- Malformed JSON, wrong format/version, expired timestamp, unsupported kind, duplicate/missing gateway, over-limit payload, credentials in JSON, and invalid URL each fail safely with the corresponding recovery path.
+- Cleartext accepts loopback and permitted local address classes; rejects public, unresolved, or mixed DNS answers. HTTPS/WSS remains acceptable. Revalidation blocks a DNS change or redirect that violates policy; accepted cleartext warning persists in Hub & Voice.
+- Missing/denied camera permission exposes import/paste alternatives without repeated prompts or a storage permission request.
+- Empty, whitespace-containing, and auth-rejected tokens are rejected without logging or display. Keystore contains only the accepted token; auth rejection removes it. Reopening/recreating the UI never reveals the token.
+- A reachable test produces “Gateway connected” only after the actual remote test succeeds. Unreachable endpoints produce Offline mode; typed fallback reports `OFFLINE_DEGRADED` and never a remote success.
+- HOME takeover is optional and uses the system role chooser; cancel and “Not now” retain the existing launcher.
+- TalkBack can complete every flow, identify inline errors and cleartext warnings, and enter a token without its value being spoken; focus, large text, display cutout, and narrow landscape layout remain usable.

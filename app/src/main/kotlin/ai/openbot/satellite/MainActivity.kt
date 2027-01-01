@@ -51,6 +51,16 @@ import ai.openbot.satellite.feature.kiosk.ThermalMitigationDecision
 import ai.openbot.satellite.feature.kiosk.VoiceServiceStartDecision
 import ai.openbot.satellite.feature.kiosk.VoiceServiceStartPolicy
 import ai.openbot.satellite.feature.kiosk.VoiceServiceStartTrigger
+import ai.openbot.satellite.feature.openbot.AndroidKeystoreSecretStore
+import ai.openbot.satellite.feature.openbot.PairingConfig
+import ai.openbot.satellite.feature.openbot.PairingConfigParser
+import ai.openbot.satellite.feature.openbot.PairingStore
+import ai.openbot.satellite.feature.openbot.SecretVault
+import ai.openbot.satellite.onboarding.GatewayStatus
+import ai.openbot.satellite.onboarding.OnboardingHost
+import ai.openbot.satellite.onboarding.OnboardingProgress
+import ai.openbot.satellite.onboarding.OnboardingStep
+import ai.openbot.satellite.onboarding.OnboardingView
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
@@ -86,6 +96,21 @@ import android.widget.Toast
  * [OrbitAmbientHostView] while keeping the top-left 120×120 dp 5-tap admin
  * escape hotspot permanently anchored at root window coordinates.
  */
+private const val REQUEST_CODE_WIZARD_MIC = 4101
+private const val REQUEST_CODE_WIZARD_CAMERA = 4102
+private const val REQUEST_CODE_WIZARD_CONFIG = 4103
+
+private fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray {
+    val out = java.io.ByteArrayOutputStream()
+    val chunk = ByteArray(8192)
+    while (out.size() < limit) {
+        val n = read(chunk, 0, minOf(chunk.size, limit - out.size()))
+        if (n < 0) break
+        out.write(chunk, 0, n)
+    }
+    return out.toByteArray()
+}
+
 private val ENDPOINT_URL_KEYS = setOf(
     HubSettingKeys.GATEWAY_WS_URL,
     HubSettingKeys.OPENAI_BASE_URL,
@@ -108,6 +133,9 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
     private var isActivityResumed = false
     private var permissionsRequestedThisSession = false
     private var lastBootReason: String? = null
+    private var wizard: OnboardingView? = null
+    private lateinit var onboardingProgress: OnboardingProgress
+    private val secretStore by lazy { AndroidKeystoreSecretStore(this) }
 
     private val fgsStateListener: (ServiceRuntimeState) -> Unit = { _ ->
         runOnUiThread { pushFeedsToAmbientUi() }
@@ -131,6 +159,7 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
 
         override fun onTurnCompleted(outcome: LocalTurnOutcome) {
             runOnUiThread {
+                wizard?.onSpokenReply(outcome.replyText)
                 ambientHostView.recordVoiceTurnAnswer(
                     prompt = outcome.promptSummary,
                     answer = outcome.replyText,
@@ -236,6 +265,117 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
         applyImmersiveMode()
         pushFeedsToAmbientUi()
         handleDebugInjectIntent(intent)
+
+        onboardingProgress = OnboardingProgress(this)
+        val gatewayUrl = HubBackendSettings.fromModuleSettings(preferencesStore.load().moduleSettings).gatewayWsUrl
+        if (onboardingProgress.shouldRunFirstTime(hasConfiguredGateway = gatewayUrl.isNotBlank())) {
+            openWizard(onboardingProgress.step, reentry = false)
+        }
+    }
+
+    override fun onDestroy() {
+        wizard?.release()
+        wizard = null
+        super.onDestroy()
+    }
+
+    private fun openWizard(step: OnboardingStep, reentry: Boolean) {
+        closeWizard()
+        ambientHostView.closeCustomizationDrawer()
+        val view = OnboardingView(this, onboardingHost, onboardingProgress, reentry, step)
+        wizard = view
+        addContentView(view, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        view.requestApplyInsets()
+    }
+
+    private fun closeWizard() {
+        val view = wizard ?: return
+        wizard = null
+        view.release()
+        (view.parent as? ViewGroup)?.removeView(view)
+    }
+
+    private val onboardingHost = object : OnboardingHost {
+        override val vault: SecretVault get() = secretStore
+
+        override fun hasMicPermission() =
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+        override fun isMicPermanentlyDenied() = micAsked && !hasMicPermission() &&
+            !shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
+
+        private var micAsked = false
+
+        override fun requestMicPermission() {
+            micAsked = true
+            permissionsRequestedThisSession = true
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_CODE_WIZARD_MIC)
+        }
+
+        override fun hasCameraPermission() =
+            checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+
+        override fun requestCameraPermission() =
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), REQUEST_CODE_WIZARD_CAMERA)
+
+        override fun openAppSettings() {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+        }
+
+        override fun pickConfigFile() {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+            @Suppress("DEPRECATION")
+            runCatching { startActivityForResult(intent, REQUEST_CODE_WIZARD_CONFIG) }
+                .onFailure { Toast.makeText(this@MainActivity, "No file picker available.", Toast.LENGTH_SHORT).show() }
+        }
+
+        override fun wakePhrase() = ambientHostView.currentPreferences().activeWakePhrase
+
+        override fun setWakePhrase(phrase: String) = ambientHostView.updateWakePhrase(phrase)
+
+        override fun currentApiUrl() =
+            HubBackendSettings.fromModuleSettings(ambientHostView.currentPreferences().moduleSettings).openAiBaseUrl
+
+        override fun savedPairing(): PairingConfig? {
+            val saved = HubBackendSettings.fromModuleSettings(ambientHostView.currentPreferences().moduleSettings)
+            return saved.gatewayWsUrl.takeIf { it.isNotBlank() }
+                ?.let { PairingConfig(null, it, saved.openAiBaseUrl.ifBlank { null }) }
+        }
+
+        override fun applyPairing(settings: Map<String, String>, token: String) {
+            settings.forEach { (key, value) -> ambientHostView.updatePreferenceFromExtension(key, value) }
+            // Reconnects a running voice service with the new token.
+            VoiceSatelliteService.saveSecret(SecretKeys.GATEWAY_TOKEN, token, ambientHostView.currentPreferences())
+        }
+
+        override fun requestHomeRole() = this@MainActivity.requestHomeRole()
+
+        override fun isHomeRoleHeld() = kioskController.isHomeRoleHeld()
+
+        override fun openAdminEscapeHatch() = this@MainActivity.openAdminEscapeHatch()
+
+        override fun onWizardClosed() {
+            closeWizard()
+            applyImmersiveMode()
+            ensurePermissionsAndStartVoiceService(VoiceServiceStartTrigger.ACTIVITY_ON_RESUME)
+            pushFeedsToAmbientUi()
+        }
+    }
+
+    private fun confirmDisconnect() {
+        AlertDialog.Builder(this)
+            .setTitle("Disconnect Gateway?")
+            .setMessage("Removes the Gateway address and its token from this device.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Disconnect") { _, _ ->
+                VoiceSatelliteService.saveSecret(SecretKeys.GATEWAY_TOKEN, "", ambientHostView.currentPreferences())
+                secretStore.getSecret(SecretKeys.GATEWAY_TOKEN)?.let { PairingStore.forget(it, secretStore) }
+                ambientHostView.updatePreferenceFromExtension(HubSettingKeys.GATEWAY_WS_URL, "")
+                ambientHostView.updatePreferenceFromExtension(HubSettingKeys.BACKEND_MODE, HubBackendMode.OFFLINE_LOCAL.id)
+                onboardingProgress.status = GatewayStatus.NOT_PAIRED
+                ambientHostView.refreshCustomizationDrawer()
+            }
+            .show()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -318,6 +458,7 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         when {
+            wizard != null -> wizard?.onBack()
             ambientHostView.isDrawerOpen() -> ambientHostView.closeCustomizationDrawer(fromUser = true)
             ambientHostView.isAssistantOverlayVisible() -> ambientHostView.dismissAssistantOverlayFromUser()
             else -> super.onBackPressed()
@@ -330,6 +471,11 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_CODE_WIZARD_MIC) {
+            wizard?.onMicPermissionResult()
+            ensurePermissionsAndStartVoiceService(VoiceServiceStartTrigger.PERMISSION_GRANTED_CALLBACK)
+        }
+        if (requestCode == REQUEST_CODE_WIZARD_CAMERA) wizard?.onCameraPermissionResult()
         if (requestCode == REQUEST_CODE_PERMISSIONS) {
             ensurePermissionsAndStartVoiceService(VoiceServiceStartTrigger.PERMISSION_GRANTED_CALLBACK)
             pushFeedsToAmbientUi()
@@ -338,7 +484,17 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_CODE_WIZARD_CONFIG) {
+            val uri = data?.data?.takeIf { resultCode == RESULT_OK } ?: return
+            // One byte over the limit is enough for the parser to refuse the file.
+            val bytes = runCatching {
+                contentResolver.openInputStream(uri)?.use { it.readNBytesCompat(PairingConfigParser.MAX_FILE_BYTES + 1) }
+            }.getOrNull()
+            wizard?.onConfigFile(bytes)
+            return
+        }
         if (requestCode == REQUEST_CODE_HOME_ROLE) {
+            wizard?.onHomeRoleResult()
             if (!kioskController.isHomeRoleHeld()) {
                 Toast.makeText(
                     this,
@@ -622,6 +778,35 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
                     headerTitle = "Hub, Voice & OpenBot Gateway",
                     order = 30,
                     controls = listOf(
+                        ActionControl(
+                            key = "setup_gateway",
+                            title = "Gateway connection",
+                            subtitle = "Scan, import or paste a setup config",
+                            buttonLabel = "Edit",
+                            actionId = "setup_gateway"
+                        ),
+                        ActionControl(
+                            key = "setup_wake",
+                            title = "Wake phrase",
+                            subtitle = "Okay Nabu or Hey Jarvis",
+                            buttonLabel = "Change",
+                            actionId = "setup_wake"
+                        ),
+                        ActionControl(
+                            key = "setup_mic",
+                            title = "Microphone",
+                            subtitle = "Permission for voice wake",
+                            buttonLabel = "Review",
+                            actionId = "setup_mic"
+                        ),
+                        ActionControl(
+                            key = "disconnect_gateway",
+                            title = "Disconnect",
+                            subtitle = "Forget the Gateway and its token",
+                            buttonLabel = "Disconnect",
+                            actionId = "disconnect_gateway",
+                            isDestructive = true
+                        ),
                         InfoBannerControl(
                             key = "module_pipeline_slots",
                             title = "Live Hub & Voice Runtime",
@@ -1051,6 +1236,10 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
                         ).show()
                         ambientHostView.refreshCustomizationDrawer()
                     }
+                    "setup_gateway" -> openWizard(OnboardingStep.PAIR, reentry = true)
+                    "setup_wake" -> openWizard(OnboardingStep.WAKE, reentry = true)
+                    "setup_mic" -> openWizard(OnboardingStep.WELCOME, reentry = true)
+                    "disconnect_gateway" -> confirmDisconnect()
                     "test_hub_connection" -> {
                         Toast.makeText(this@MainActivity, "Testing connection…", Toast.LENGTH_SHORT).show()
                         VoiceSatelliteService.testHubConnection(ambientHostView.currentPreferences()) { report ->
@@ -1109,7 +1298,9 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
         val hasMic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         val isKeyguardLocked = getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
-        if (!hasMic && !isKeyguardLocked && !permissionsRequestedThisSession) {
+        // Setup explains the microphone before asking, so no automatic prompt while it is due.
+        val setupDue = !this::onboardingProgress.isInitialized || wizard != null
+        if (!hasMic && !isKeyguardLocked && !permissionsRequestedThisSession && !setupDue) {
             permissionsRequestedThisSession = true
             requestRequiredPermissions()
             return

@@ -57,6 +57,12 @@ Integrated in Milestone 5:
   ChaCha20-Poly1305
 - Noise `NNpsk0` is an independent implementation of the published specification
 
+Integrated in Milestone 6 (setup and QR pairing):
+- ZXing core `com.google.zxing:core:3.5.3` (Apache-2.0, Copyright ZXing authors) — QR decoding
+- AndroidX CameraX `camera-camera2`, `camera-lifecycle`, `camera-view` 1.7.0 (Apache-2.0,
+  Copyright The Android Open Source Project) — scanner preview
+- AndroidX Test and OkHttp MockWebServer (Apache-2.0) — instrumented tests only
+
 Planned / Pending Integrations:
 - k2-fsa/sherpa-onnx (Apache-2.0) — optional open-vocab keyword spotting, Silero VAD, local STT/TTS
 - Nailik/rhasspy_mobile audio/FGS state machine reference (MIT)
