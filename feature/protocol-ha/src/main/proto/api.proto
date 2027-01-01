@@ -1,0 +1,433 @@
+// Subset of ESPHome Native API protobuf schema (`components/api/api.proto`)
+// Source: https://github.com/esphome/esphome (MIT License — schema ONLY;
+// GPL-3.0 ESPHome C++ firmware runtime is strictly excluded).
+//
+// Custom C++ codegen options from `api_options.proto` (descriptor extensions)
+// are omitted for `protobuf-kotlin-lite` compatibility; they emit zero bytes
+// on the wire. All field numbers, wire types, and enum values match upstream
+// verbatim. Wire message type IDs are documented per message below and mapped
+// in `EspHomeMessageIds`.
+
+syntax = "proto3";
+
+package esphome.api;
+
+option java_package = "ai.openbot.satellite.feature.ha.esphome.proto";
+option java_multiple_files = true;
+
+// ==================== BASE PACKETS ====================
+
+// Wire ID: 1
+message HelloRequest {
+  string client_info = 1;
+  uint32 api_version_major = 2;
+  uint32 api_version_minor = 3;
+  bool outgoing_connection_target = 4;
+  uint32 client_features = 5;
+}
+
+// Wire ID: 2
+message HelloResponse {
+  uint32 api_version_major = 1;
+  uint32 api_version_minor = 2;
+  string server_info = 3;
+  string name = 4;
+  uint32 keepalive_interval = 5;
+}
+
+enum DisconnectReason {
+  DISCONNECT_REASON_UNSPECIFIED = 0;
+  DISCONNECT_REASON_PROVISIONING_CLOSED = 1;
+}
+
+// Wire ID: 5
+message DisconnectRequest {
+  DisconnectReason reason = 1;
+}
+
+// Wire ID: 6
+message DisconnectResponse {}
+
+// Wire ID: 7
+message PingRequest {}
+
+// Wire ID: 8
+message PingResponse {}
+
+// Wire ID: 9
+message DeviceInfoRequest {}
+
+message AreaInfo {
+  uint32 area_id = 1;
+  string name = 2;
+}
+
+enum DeviceRelation {
+  DEVICE_RELATION_VIA = 0;
+  DEVICE_RELATION_CHILD = 1;
+}
+
+message DeviceInfo {
+  uint32 device_id = 1;
+  string name = 2;
+  uint32 area_id = 3;
+  DeviceRelation relation = 4;
+}
+
+// Wire ID: 10
+message DeviceInfoResponse {
+  bool uses_password = 1;
+  string name = 2;
+  string mac_address = 3;
+  string esphome_version = 4;
+  string compilation_time = 5;
+  string model = 6;
+  bool has_deep_sleep = 7;
+  string project_name = 8;
+  string project_version = 9;
+  uint32 webserver_port = 10;
+  uint32 legacy_bluetooth_proxy_version = 11;
+  string manufacturer = 12;
+  string friendly_name = 13;
+  uint32 legacy_voice_assistant_version = 14;
+  uint32 bluetooth_proxy_feature_flags = 15;
+  string suggested_area = 16;
+  uint32 voice_assistant_feature_flags = 17;
+  string bluetooth_mac_address = 18;
+  bool api_encryption_supported = 19;
+  repeated DeviceInfo devices = 20;
+  repeated AreaInfo areas = 21;
+  AreaInfo area = 22;
+}
+
+// ==================== DEVICE CAPABILITIES ====================
+
+// Wire ID: 149
+message DeviceCapabilitiesRequest {}
+
+message BluetoothProxyCapabilities {
+  uint32 feature_flags = 1;
+  string mac_address = 2;
+}
+
+message VoiceAssistantCapabilities {
+  uint32 feature_flags = 1;
+}
+
+// Wire ID: 150
+message DeviceCapabilitiesResponse {
+  BluetoothProxyCapabilities bluetooth_proxy = 1;
+  VoiceAssistantCapabilities voice_assistant = 2;
+}
+
+// ==================== ENTITY DISCOVERY & SUBSCRIPTION ====================
+
+// Wire ID: 11
+message ListEntitiesRequest {}
+
+// Wire ID: 19
+message ListEntitiesDoneResponse {}
+
+// Wire ID: 20
+message SubscribeStatesRequest {}
+
+enum EntityCategory {
+  ENTITY_CATEGORY_NONE = 0;
+  ENTITY_CATEGORY_CONFIG = 1;
+  ENTITY_CATEGORY_DIAGNOSTIC = 2;
+}
+
+// ==================== SENSOR ====================
+
+enum SensorStateClass {
+  STATE_CLASS_NONE = 0;
+  STATE_CLASS_MEASUREMENT = 1;
+  STATE_CLASS_TOTAL_INCREASING = 2;
+  STATE_CLASS_TOTAL = 3;
+  STATE_CLASS_MEASUREMENT_ANGLE = 4;
+}
+
+// Wire ID: 16
+message ListEntitiesSensorResponse {
+  string object_id = 1;
+  fixed32 key = 2;
+  string name = 3;
+  reserved 4;
+  string icon = 5;
+  string unit_of_measurement = 6;
+  int32 accuracy_decimals = 7;
+  bool force_update = 8;
+  string device_class = 9;
+  SensorStateClass state_class = 10;
+  uint32 legacy_last_reset_type = 11;
+  bool disabled_by_default = 12;
+  EntityCategory entity_category = 13;
+  uint32 device_id = 14;
+}
+
+// Wire ID: 25
+message SensorStateResponse {
+  fixed32 key = 1;
+  float state = 2;
+  bool missing_state = 3;
+  uint32 device_id = 4;
+}
+
+// ==================== SWITCH ====================
+
+// Wire ID: 17
+message ListEntitiesSwitchResponse {
+  string object_id = 1;
+  fixed32 key = 2;
+  string name = 3;
+  reserved 4;
+  string icon = 5;
+  bool assumed_state = 6;
+  bool disabled_by_default = 7;
+  EntityCategory entity_category = 8;
+  string device_class = 9;
+  uint32 device_id = 10;
+}
+
+// Wire ID: 26
+message SwitchStateResponse {
+  fixed32 key = 1;
+  bool state = 2;
+  uint32 device_id = 3;
+  bool missing_state = 4;
+}
+
+// Wire ID: 33
+message SwitchCommandRequest {
+  fixed32 key = 1;
+  bool state = 2;
+  uint32 device_id = 3;
+}
+
+// ==================== MEDIA PLAYER ====================
+
+enum MediaPlayerState {
+  MEDIA_PLAYER_STATE_NONE = 0;
+  MEDIA_PLAYER_STATE_IDLE = 1;
+  MEDIA_PLAYER_STATE_PLAYING = 2;
+  MEDIA_PLAYER_STATE_PAUSED = 3;
+  MEDIA_PLAYER_STATE_ANNOUNCING = 4;
+  MEDIA_PLAYER_STATE_OFF = 5;
+  MEDIA_PLAYER_STATE_ON = 6;
+}
+
+enum MediaPlayerCommand {
+  MEDIA_PLAYER_COMMAND_PLAY = 0;
+  MEDIA_PLAYER_COMMAND_PAUSE = 1;
+  MEDIA_PLAYER_COMMAND_STOP = 2;
+  MEDIA_PLAYER_COMMAND_MUTE = 3;
+  MEDIA_PLAYER_COMMAND_UNMUTE = 4;
+  MEDIA_PLAYER_COMMAND_TOGGLE = 5;
+  MEDIA_PLAYER_COMMAND_VOLUME_UP = 6;
+  MEDIA_PLAYER_COMMAND_VOLUME_DOWN = 7;
+  MEDIA_PLAYER_COMMAND_ENQUEUE = 8;
+  MEDIA_PLAYER_COMMAND_REPEAT_ONE = 9;
+  MEDIA_PLAYER_COMMAND_REPEAT_OFF = 10;
+  MEDIA_PLAYER_COMMAND_CLEAR_PLAYLIST = 11;
+  MEDIA_PLAYER_COMMAND_TURN_ON = 12;
+  MEDIA_PLAYER_COMMAND_TURN_OFF = 13;
+}
+
+enum MediaPlayerFormatPurpose {
+  MEDIA_PLAYER_FORMAT_PURPOSE_DEFAULT = 0;
+  MEDIA_PLAYER_FORMAT_PURPOSE_ANNOUNCEMENT = 1;
+}
+
+message MediaPlayerSupportedFormat {
+  string format = 1;
+  uint32 sample_rate = 2;
+  uint32 num_channels = 3;
+  MediaPlayerFormatPurpose purpose = 4;
+  uint32 sample_bytes = 5;
+  uint32 bitrate = 6;
+}
+
+// Wire ID: 63
+message ListEntitiesMediaPlayerResponse {
+  string object_id = 1;
+  fixed32 key = 2;
+  string name = 3;
+  reserved 4;
+  string icon = 5;
+  bool disabled_by_default = 6;
+  EntityCategory entity_category = 7;
+  bool supports_pause = 8;
+  repeated MediaPlayerSupportedFormat supported_formats = 9;
+  uint32 device_id = 10;
+  uint32 feature_flags = 11;
+}
+
+// Wire ID: 64
+message MediaPlayerStateResponse {
+  fixed32 key = 1;
+  MediaPlayerState state = 2;
+  float volume = 3;
+  bool muted = 4;
+  uint32 device_id = 5;
+}
+
+// Wire ID: 65
+message MediaPlayerCommandRequest {
+  fixed32 key = 1;
+  bool has_command = 2;
+  MediaPlayerCommand command = 3;
+  bool has_volume = 4;
+  float volume = 5;
+  bool has_media_url = 6;
+  string media_url = 7;
+  bool has_announcement = 8;
+  bool announcement = 9;
+  uint32 device_id = 10;
+}
+
+// ==================== VOICE ASSISTANT ====================
+
+enum VoiceAssistantSubscribeFlag {
+  VOICE_ASSISTANT_SUBSCRIBE_NONE = 0;
+  VOICE_ASSISTANT_SUBSCRIBE_API_AUDIO = 1;
+  VOICE_ASSISTANT_SUBSCRIBE_WAKE_WORD_AUDIO = 8;
+}
+
+// Wire ID: 89
+message SubscribeVoiceAssistantRequest {
+  bool subscribe = 1;
+  uint32 flags = 2;
+}
+
+enum VoiceAssistantRequestFlag {
+  VOICE_ASSISTANT_REQUEST_NONE = 0;
+  VOICE_ASSISTANT_REQUEST_USE_VAD = 1;
+  VOICE_ASSISTANT_REQUEST_USE_WAKE_WORD = 2;
+}
+
+message VoiceAssistantAudioSettings {
+  uint32 noise_suppression_level = 1;
+  uint32 auto_gain = 2;
+  float volume_multiplier = 3;
+}
+
+// Wire ID: 90
+message VoiceAssistantRequest {
+  bool start = 1;
+  string conversation_id = 2;
+  uint32 flags = 3;
+  VoiceAssistantAudioSettings audio_settings = 4;
+  string wake_word_phrase = 5;
+  string wake_word_id = 6;
+  uint32 wake_word_audio_bytes = 7;
+  float wake_word_probability = 8;
+  float wake_word_probability_cutoff = 9;
+  uint32 wake_word_audio_bytes2 = 10;
+}
+
+// Wire ID: 91
+message VoiceAssistantResponse {
+  uint32 port = 1;
+  bool error = 2;
+}
+
+enum VoiceAssistantEvent {
+  VOICE_ASSISTANT_ERROR = 0;
+  VOICE_ASSISTANT_RUN_START = 1;
+  VOICE_ASSISTANT_RUN_END = 2;
+  VOICE_ASSISTANT_STT_START = 3;
+  VOICE_ASSISTANT_STT_END = 4;
+  VOICE_ASSISTANT_INTENT_START = 5;
+  VOICE_ASSISTANT_INTENT_END = 6;
+  VOICE_ASSISTANT_TTS_START = 7;
+  VOICE_ASSISTANT_TTS_END = 8;
+  VOICE_ASSISTANT_WAKE_WORD_START = 9;
+  VOICE_ASSISTANT_WAKE_WORD_END = 10;
+  VOICE_ASSISTANT_STT_VAD_START = 11;
+  VOICE_ASSISTANT_STT_VAD_END = 12;
+  VOICE_ASSISTANT_WAKE_WORD_REJECTED = 13;
+  VOICE_ASSISTANT_TTS_STREAM_START = 98;
+  VOICE_ASSISTANT_TTS_STREAM_END = 99;
+  VOICE_ASSISTANT_INTENT_PROGRESS = 100;
+}
+
+message VoiceAssistantEventData {
+  string name = 1;
+  string value = 2;
+}
+
+// Wire ID: 92
+message VoiceAssistantEventResponse {
+  VoiceAssistantEvent event_type = 1;
+  repeated VoiceAssistantEventData data = 2;
+}
+
+// Wire ID: 106
+message VoiceAssistantAudio {
+  bytes data = 1;
+  bool end = 2;
+  bytes data2 = 3;
+}
+
+enum VoiceAssistantTimerEvent {
+  VOICE_ASSISTANT_TIMER_STARTED = 0;
+  VOICE_ASSISTANT_TIMER_UPDATED = 1;
+  VOICE_ASSISTANT_TIMER_CANCELLED = 2;
+  VOICE_ASSISTANT_TIMER_FINISHED = 3;
+}
+
+// Wire ID: 115
+message VoiceAssistantTimerEventResponse {
+  VoiceAssistantTimerEvent event_type = 1;
+  string timer_id = 2;
+  string name = 3;
+  uint32 total_seconds = 4;
+  uint32 seconds_left = 5;
+  bool is_active = 6;
+}
+
+// Wire ID: 119
+message VoiceAssistantAnnounceRequest {
+  string media_id = 1;
+  string text = 2;
+  string preannounce_media_id = 3;
+  bool start_conversation = 4;
+}
+
+// Wire ID: 120
+message VoiceAssistantAnnounceFinished {
+  bool success = 1;
+}
+
+message VoiceAssistantWakeWord {
+  string id = 1;
+  string wake_word = 2;
+  repeated string trained_languages = 3;
+}
+
+message VoiceAssistantExternalWakeWord {
+  string id = 1;
+  string wake_word = 2;
+  repeated string trained_languages = 3;
+  string model_type = 4;
+  uint32 model_size = 5;
+  string model_hash = 6;
+  string url = 7;
+}
+
+// Wire ID: 121
+message VoiceAssistantConfigurationRequest {
+  repeated VoiceAssistantExternalWakeWord external_wake_words = 1;
+}
+
+// Wire ID: 122
+message VoiceAssistantConfigurationResponse {
+  repeated VoiceAssistantWakeWord available_wake_words = 1;
+  repeated string active_wake_words = 2;
+  uint32 max_active_wake_words = 3;
+}
+
+// Wire ID: 123
+message VoiceAssistantSetConfiguration {
+  repeated string active_wake_words = 1;
+}

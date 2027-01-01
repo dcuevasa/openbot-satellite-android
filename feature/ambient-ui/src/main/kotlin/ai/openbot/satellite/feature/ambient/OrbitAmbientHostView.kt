@@ -6,6 +6,8 @@ import ai.openbot.satellite.core.contracts.CustomizationSectionProvider
 import ai.openbot.satellite.core.contracts.DisplayPanelType
 import ai.openbot.satellite.core.contracts.GatewayLinkState
 import ai.openbot.satellite.core.contracts.GatewayPinboardPayload
+import ai.openbot.satellite.core.contracts.HaEntityTileState
+import ai.openbot.satellite.core.contracts.HaIntegrationLinkState
 import ai.openbot.satellite.core.contracts.PerformanceTier
 import ai.openbot.satellite.core.contracts.VisualTuningConfig
 import ai.openbot.satellite.core.contracts.WidgetSlotConfig
@@ -40,6 +42,7 @@ interface OrbitAmbientCallbacks {
     fun onPreferencesPersisted(prefs: AmbientUiPreferences)
     fun onWakePhraseToggled()
     fun onCancelActiveVoiceTurn() {}
+    fun onHaEntityTileTapped(entityId: String, currentIsOn: Boolean) {}
 }
 
 /**
@@ -77,6 +80,8 @@ class OrbitAmbientHostView(
     private var hasLiveAgendaFeed: Boolean = false
     private var pinboardOverrides: LinkedHashMap<String, GatewayPinboardPayload> = LinkedHashMap()
     private var lastAnswerFeed: LastAnswerFeed = LastAnswerFeed()
+    private var haLinkState: HaIntegrationLinkState = HaIntegrationLinkState.DISABLED
+    private var haEntities: Map<String, HaEntityTileState> = emptyMap()
 
     private var currentState: OrbitAmbientState = OrbitAmbientState.IDLE
     private var lastSoundedState: OrbitAmbientState = OrbitAmbientState.IDLE
@@ -144,7 +149,8 @@ class OrbitAmbientHostView(
             activeTimerSummary = summary
             bindAllCardsRuntime()
         },
-        onSoundCue = { cue -> soundEngine.play(cue) }
+        onSoundCue = { cue -> soundEngine.play(cue) },
+        onHaEntityTileTapped = { entityId, isOn -> callbacks.onHaEntityTileTapped(entityId, isOn) }
     )
 
     private val timeTickReceiver = object : BroadcastReceiver() {
@@ -484,6 +490,42 @@ class OrbitAmbientHostView(
         bindAllCardsRuntime()
     }
 
+    fun updateHaEntitiesFeed(linkState: HaIntegrationLinkState, entities: Map<String, HaEntityTileState>) {
+        if (linkState == haLinkState && entities == haEntities) return
+        haLinkState = linkState
+        haEntities = entities
+        bindAllCardsRuntime()
+    }
+
+    fun setSlotEnabledFromExtension(slotId: String, enabled: Boolean) {
+        val exists = prefs.deckItems.any { it.slot.slotId == slotId }
+        val next = if (exists) {
+            prefs.setSlotEnabled(slotId, enabled)
+        } else if (enabled && slotId == AmbientUiDefaults.SLOT_SMART_HOME) {
+            val bp = AmbientWidgetRegistry.getBlueprint(AmbientWidgetBlueprint.BLUEPRINT_SMART_HOME) ?: return
+            prefs.addSlotInstance(bp).first
+        } else {
+            return
+        }
+        if (next != prefs) {
+            prefs = next
+            preferencesStore.save(prefs)
+            rebuildDeckIfNeeded(preserveFocus = true)
+            applyVisualState()
+        }
+    }
+
+    fun reloadPreferencesFromStore() {
+        prefs = preferencesStore.load()
+        currentTuning = VisualTuningConfig.forTier(
+            tier = minTier(prefs.preferredTier, healthFeed.effectiveTier),
+            panelType = prefs.panelType
+        )
+        rebuildDeckIfNeeded(preserveFocus = true)
+        applyVisualState()
+        scheduleNextDriftTick()
+    }
+
     fun markFeedsCachedOnOffline() {
         if (weatherFeed.currentTempCelsius != null && !weatherFeed.isCached) {
             weatherFeed = weatherFeed.copy(isCached = true, cacheAgeMinutes = max(1, weatherFeed.cacheAgeMinutes))
@@ -654,7 +696,9 @@ class OrbitAmbientHostView(
             lastAnswerFeed = lastAnswerFeed,
             activeTimerSummary = activeTimerSummary,
             isNightDimActive = isNightDimActive(),
-            nowMs = System.currentTimeMillis()
+            nowMs = System.currentTimeMillis(),
+            haLinkState = haLinkState,
+            haEntities = haEntities
         )
         val slotsById = prefs.enabledSlots().associateBy { it.slotId }
         for (card in activeCards) {

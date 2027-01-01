@@ -4,10 +4,14 @@ import ai.openbot.satellite.core.contracts.AssistantSessionState
 import ai.openbot.satellite.core.contracts.BundledWakeWord
 import ai.openbot.satellite.core.contracts.GatewayLinkState
 import ai.openbot.satellite.core.contracts.GatewayPinboardPayload
+import ai.openbot.satellite.core.contracts.HaEntityTileState
+import ai.openbot.satellite.core.contracts.HaIntegrationLinkState
 import ai.openbot.satellite.core.contracts.WakeWordPolicy
 import ai.openbot.satellite.feature.ambient.AgendaItemFeed
 import ai.openbot.satellite.feature.ambient.AmbientPreferencesStore
+import ai.openbot.satellite.feature.ambient.AmbientUiDefaults
 import ai.openbot.satellite.feature.ambient.AmbientUiPreferences
+import ai.openbot.satellite.feature.ambient.NightDimPolicy
 import ai.openbot.satellite.feature.ambient.WeatherFeed
 import ai.openbot.satellite.feature.openbot.ConnectionTestReport
 import ai.openbot.satellite.feature.openbot.SecretKeys
@@ -26,6 +30,12 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -55,7 +65,9 @@ data class VoicePipelineTelemetry(
     val hubStatusLabel: String = GatewayLinkState.DISABLED_LOCAL_ONLY.defaultLabel,
     val hubDetail: String? = null,
     val hubBackendSummary: String = "Offline Local (M3)",
-    val hubLastTestSummary: String? = null
+    val hubLastTestSummary: String? = null,
+    val haLinkState: HaIntegrationLinkState = HaIntegrationLinkState.DISABLED,
+    val haStatusSummary: String = "Disabled (0 sockets / 0 mDNS)"
 )
 
 interface VoiceServiceEventListener {
@@ -67,6 +79,11 @@ interface VoiceServiceEventListener {
     fun onAgendaWidgetPushed(items: List<AgendaItemFeed>) {}
     fun onPinboardWidgetPushed(payload: GatewayPinboardPayload) {}
     fun onTier0ActionRequested(outcome: LocalTurnOutcome) {}
+    fun onHaEntitiesChanged(linkState: HaIntegrationLinkState, entities: Map<String, HaEntityTileState>) {}
+    fun onHaMicMuteCommand(muted: Boolean) {}
+    fun onHaNightDimCommand(dimmed: Boolean) {}
+    fun onHaWakeWordCommand(wakeWordId: String) {}
+    fun onExternalPreferencesReloadRequested() {}
 }
 
 /**
@@ -99,6 +116,15 @@ class VoiceSatelliteService : Service() {
                     val wavPath = intent.getStringExtra(EXTRA_WAV_PATH)
                     if (!wavPath.isNullOrBlank()) {
                         handleDebugWavInjection(wavPath)
+                    }
+                }
+                return if (isRunning()) START_STICKY else START_NOT_STICKY
+            }
+            ACTION_DEBUG_APPLY_JSON_CONFIG -> {
+                if (BuildConfig.DEBUG) {
+                    val cfgPath = intent.getStringExtra(EXTRA_CONFIG_PATH)
+                    if (!cfgPath.isNullOrBlank()) {
+                        handleDebugJsonConfig(cfgPath)
                     }
                 }
                 return if (isRunning()) START_STICKY else START_NOT_STICKY
@@ -153,6 +179,33 @@ class VoiceSatelliteService : Service() {
             callbacks = object : HybridOrchestratorCallbacks {
                 override fun onLinkSnapshotChanged(snapshot: HubLinkSnapshot) {
                     publishTelemetry()
+                }
+
+                override fun onHaEntitiesChanged(
+                    linkState: HaIntegrationLinkState,
+                    entities: Map<String, HaEntityTileState>
+                ) {
+                    for (listener in eventListeners) {
+                        listener.onHaEntitiesChanged(linkState, entities)
+                    }
+                }
+
+                override fun onHaMicMuteCommand(muted: Boolean) {
+                    for (listener in eventListeners) {
+                        listener.onHaMicMuteCommand(muted)
+                    }
+                }
+
+                override fun onHaNightDimCommand(dimmed: Boolean) {
+                    for (listener in eventListeners) {
+                        listener.onHaNightDimCommand(dimmed)
+                    }
+                }
+
+                override fun onHaWakeWordCommand(wakeWordId: String) {
+                    for (listener in eventListeners) {
+                        listener.onHaWakeWordCommand(wakeWordId)
+                    }
                 }
 
                 override fun onTurnCaptionUpdated(
@@ -289,6 +342,67 @@ class VoiceSatelliteService : Service() {
         }
     }
 
+    private fun handleDebugJsonConfig(configPath: String) {
+        val file = File(configPath)
+        val allowedDir = cacheDir.canonicalPath
+        val resolved = runCatching { file.canonicalPath }.getOrNull()
+        if (resolved == null || !resolved.startsWith(allowedDir) || !file.exists()) {
+            Log.w(TAG, "Ignoring debug JSON config outside cacheDir or missing.")
+            return
+        }
+        val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
+        // Immediately delete temporary config file so secrets never linger on disk.
+        runCatching { file.delete() }
+        if (raw.isNullOrBlank()) return
+
+        runCatching {
+            val root = Json { ignoreUnknownKeys = true }.parseToJsonElement(raw).jsonObject
+            val store = AmbientPreferencesStore(this)
+            var prefs = if (root["resetAll"]?.jsonPrimitive?.booleanOrNull == true) {
+                orchestrator?.secretVault?.clearAll()
+                AmbientUiPreferences().normalized()
+            } else {
+                store.load()
+            }
+
+            (root["moduleSettings"] as? JsonObject)?.forEach { (k, v) ->
+                prefs = prefs.withControlValue(k, v.jsonPrimitive.content)
+            }
+            (root["enableSlots"] as? JsonArray)?.forEach { item ->
+                val id = item.jsonPrimitive.content
+                if (prefs.deckItems.any { it.slot.slotId == id }) {
+                    prefs = prefs.setSlotEnabled(id, true)
+                }
+            }
+            (root["disableSlots"] as? JsonArray)?.forEach { item ->
+                val id = item.jsonPrimitive.content
+                if (prefs.deckItems.any { it.slot.slotId == id }) {
+                    prefs = prefs.setSlotEnabled(id, false)
+                }
+            }
+            store.save(prefs)
+
+            (root["secrets"] as? JsonObject)?.forEach { (k, v) ->
+                if (k in SecretKeys.ALL) {
+                    orchestrator?.secretVault?.putSecret(k, v.jsonPrimitive.content)
+                }
+            }
+
+            orchestrator?.applyPreferences(prefs)
+            if (root["runConnectionTest"]?.jsonPrimitive?.booleanOrNull == true) {
+                orchestrator?.testConnectionAsync(prefs) { report ->
+                    Log.i(TAG, "Debug connection test: ${report.summary} | ${report.details.joinToString("; ")}")
+                }
+            }
+            for (listener in eventListeners) {
+                listener.onExternalPreferencesReloadRequested()
+            }
+            publishTelemetry()
+        }.onFailure { err ->
+            Log.w(TAG, "Debug JSON config apply failed: ${err.javaClass.simpleName}")
+        }
+    }
+
     private fun publishTelemetry(snap: AudioPipelineSnapshot? = audioPipeline?.currentSnapshot()) {
         val s = snap ?: AudioPipelineSnapshot()
         val hub = orchestrator?.currentSnapshot() ?: HubLinkSnapshot()
@@ -309,7 +423,9 @@ class VoiceSatelliteService : Service() {
             hubStatusLabel = hub.statusLabel,
             hubDetail = hub.detail,
             hubBackendSummary = hub.activeBackendSummary,
-            hubLastTestSummary = hub.lastTestSummary
+            hubLastTestSummary = hub.lastTestSummary,
+            haLinkState = hub.haLinkState,
+            haStatusSummary = hub.haStatusSummary
         )
         telemetry = next
         for (listener in eventListeners) {
@@ -353,6 +469,8 @@ class VoiceSatelliteService : Service() {
         const val ACTION_STOP_SATELLITE = "ai.openbot.satellite.action.STOP_SATELLITE"
         const val ACTION_DEBUG_INJECT_WAV = "ai.openbot.satellite.action.DEBUG_INJECT_WAV"
         const val EXTRA_WAV_PATH = "wav_path"
+        const val ACTION_DEBUG_APPLY_JSON_CONFIG = "ai.openbot.satellite.action.DEBUG_APPLY_JSON_CONFIG"
+        const val EXTRA_CONFIG_PATH = "config_path"
 
         private const val CHANNEL_ID = "openbot_satellite_voice"
         private const val NOTIFICATION_ID = 1001
@@ -416,6 +534,13 @@ class VoiceSatelliteService : Service() {
 
         fun clearAllSecrets() {
             activeInstance?.orchestrator?.secretVault?.clearAll()
+        }
+
+        fun generateHaNoisePsk(prefs: AmbientUiPreferences): String =
+            activeInstance?.orchestrator?.generateAndStoreNoisePsk(prefs).orEmpty()
+
+        fun toggleHaEntity(entityId: String, currentIsOn: Boolean) {
+            activeInstance?.orchestrator?.toggleHaEntity(entityId, currentIsOn)
         }
 
         fun testHubConnection(prefs: AmbientUiPreferences, onComplete: (ConnectionTestReport) -> Unit) {

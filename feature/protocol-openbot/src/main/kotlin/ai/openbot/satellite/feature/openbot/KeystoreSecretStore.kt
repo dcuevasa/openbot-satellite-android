@@ -18,13 +18,17 @@ object SecretKeys {
     const val STT_API_KEY = "secret.sttApiKey"
     const val LLM_API_KEY = "secret.llmApiKey"
     const val TTS_API_KEY = "secret.ttsApiKey"
+    const val HA_ACCESS_TOKEN = "secret.haAccessToken"
+    const val HA_NOISE_PSK = "secret.haNoisePsk"
 
     val ALL: Set<String> = setOf(
         GATEWAY_TOKEN,
         OPENAI_API_KEY,
         STT_API_KEY,
         LLM_API_KEY,
-        TTS_API_KEY
+        TTS_API_KEY,
+        HA_ACCESS_TOKEN,
+        HA_NOISE_PSK
     )
 }
 

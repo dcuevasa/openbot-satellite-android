@@ -1,0 +1,697 @@
+package ai.openbot.satellite.feature.ha
+
+import ai.openbot.satellite.core.contracts.BackendProtocol
+import ai.openbot.satellite.core.contracts.HaInboundAnnouncement
+import ai.openbot.satellite.core.contracts.SttProvider
+import ai.openbot.satellite.core.contracts.TtsProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
+import java.io.EOFException
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+data class WyomingEvent(
+    val type: String,
+    val data: JsonObject = JsonObject(emptyMap()),
+    val payload: ByteArray? = null,
+    val version: String? = "1.7.0"
+)
+
+data class WyomingHostPort(val host: String, val port: Int) {
+    companion object {
+        fun parse(raw: String, defaultPort: Int): WyomingHostPort? {
+            val cleaned = raw.trim()
+                .removePrefix("tcp://")
+                .removePrefix("wyoming://")
+                .trimEnd('/')
+            if (cleaned.isEmpty()) return null
+            val colonIdx = cleaned.lastIndexOf(':')
+            return if (colonIdx > 0 && !cleaned.endsWith("]")) {
+                val host = cleaned.substring(0, colonIdx).trim('[', ']', ' ')
+                val port = cleaned.substring(colonIdx + 1).toIntOrNull() ?: return null
+                if (host.isEmpty() || port !in 1..65535) null else WyomingHostPort(host, port)
+            } else {
+                val host = cleaned.trim('[', ']', ' ')
+                if (host.isEmpty()) null else WyomingHostPort(host, defaultPort)
+            }
+        }
+    }
+}
+
+data class WyomingAudioClip(
+    val pcm16Le: ByteArray,
+    val sampleRateHz: Int,
+    val channels: Int
+)
+
+/**
+ * Pure-Kotlin local WAV helper so `:feature:protocol-ha` stays independent of `:feature:protocol-openbot`.
+ */
+object WyomingWavHelper {
+    fun encodePcm16MonoWav(pcm16Le: ByteArray, sampleRateHz: Int = 16_000, channels: Int = 1): ByteArray {
+        val dataSize = pcm16Le.size
+        val byteRate = sampleRateHz * channels * 2
+        val blockAlign = channels * 2
+        val out = ByteBuffer.allocate(44 + dataSize).order(ByteOrder.LITTLE_ENDIAN)
+        out.put("RIFF".toByteArray(Charsets.US_ASCII))
+        out.putInt(36 + dataSize)
+        out.put("WAVE".toByteArray(Charsets.US_ASCII))
+        out.put("fmt ".toByteArray(Charsets.US_ASCII))
+        out.putInt(16)
+        out.putShort(1) // PCM
+        out.putShort(channels.toShort())
+        out.putInt(sampleRateHz)
+        out.putInt(byteRate)
+        out.putShort(blockAlign.toShort())
+        out.putShort(16)
+        out.put("data".toByteArray(Charsets.US_ASCII))
+        out.putInt(dataSize)
+        out.put(pcm16Le)
+        return out.array()
+    }
+
+    fun decodeWavOrPcm(bytes: ByteArray, defaultSampleRateHz: Int = 16_000): WyomingAudioClip {
+        if (bytes.size >= 44 &&
+            String(bytes, 0, 4, Charsets.US_ASCII) == "RIFF" &&
+            String(bytes, 8, 4, Charsets.US_ASCII) == "WAVE"
+        ) {
+            val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            var offset = 12
+            var sampleRate = defaultSampleRateHz
+            var channels = 1
+            while (offset + 8 <= bytes.size) {
+                val id = String(bytes, offset, 4, Charsets.US_ASCII)
+                val size = bb.getInt(offset + 4)
+                if (size < 0) break
+                val start = offset + 8
+                when (id) {
+                    "fmt " -> if (size >= 16 && start + 16 <= bytes.size) {
+                        channels = (bb.getShort(start + 2).toInt() and 0xFFFF).coerceAtLeast(1)
+                        sampleRate = bb.getInt(start + 4).coerceAtLeast(8_000)
+                    }
+                    "data" -> {
+                        val safeLen = minOf(size, bytes.size - start)
+                        return WyomingAudioClip(bytes.copyOfRange(start, start + safeLen), sampleRate, channels)
+                    }
+                }
+                offset = start + size + (size and 1)
+            }
+        }
+        return WyomingAudioClip(bytes, defaultSampleRateHz, 1)
+    }
+}
+
+/**
+ * OHF-Voice Wyoming wire codec (MIT specification):
+ * `<json-header>\n[<data_length bytes UTF-8 JSON>][<payload_length bytes raw binary>]`
+ *
+ * Strictly reads byte-by-byte from a binary [InputStream] so buffered character readers
+ * can never over-read past `\n` into raw PCM payloads.
+ */
+object WyomingEventCodec {
+    private val json = Json { ignoreUnknownKeys = true }
+    private const val MAX_HEADER_BYTES = 16_384
+    private const val MAX_DATA_BYTES = 2 * 1024 * 1024
+    private const val MAX_PAYLOAD_BYTES = 16 * 1024 * 1024
+
+    fun encode(event: WyomingEvent): ByteArray {
+        val dataBytes = if (event.data.isNotEmpty()) {
+            event.data.toString().toByteArray(Charsets.UTF_8)
+        } else {
+            null
+        }
+        val payloadBytes = event.payload?.takeIf { it.isNotEmpty() }
+
+        val header = buildJsonObject {
+            put("type", event.type)
+            if (!event.version.isNullOrBlank()) {
+                put("version", event.version)
+            }
+            if (dataBytes != null) {
+                put("data_length", dataBytes.size)
+            }
+            if (payloadBytes != null) {
+                put("payload_length", payloadBytes.size)
+            }
+        }
+        val headerLine = (header.toString() + "\n").toByteArray(Charsets.UTF_8)
+        val total = headerLine.size + (dataBytes?.size ?: 0) + (payloadBytes?.size ?: 0)
+        val out = ByteArrayOutputStream(total)
+        out.write(headerLine)
+        if (dataBytes != null) out.write(dataBytes)
+        if (payloadBytes != null) out.write(payloadBytes)
+        return out.toByteArray()
+    }
+
+    fun writeEvent(output: OutputStream, event: WyomingEvent) {
+        output.write(encode(event))
+        output.flush()
+    }
+
+    fun readEvent(input: InputStream): WyomingEvent? {
+        val headerLine = readLineBytes(input) ?: return null
+        if (headerLine.isEmpty()) return null
+        val headerJson = json.parseToJsonElement(String(headerLine, Charsets.UTF_8)).jsonObject
+        val type = headerJson["type"]?.jsonPrimitive?.content ?: throw IOException("Wyoming header missing type.")
+        val version = headerJson["version"]?.jsonPrimitive?.content
+
+        val mergedData = LinkedHashMap<String, JsonElement>()
+        val inlineData = headerJson["data"]
+        if (inlineData is JsonObject) {
+            mergedData.putAll(inlineData)
+        }
+
+        val dataLen = headerJson["data_length"]?.jsonPrimitive?.intOrNull ?: 0
+        if (dataLen < 0 || dataLen > MAX_DATA_BYTES) {
+            throw IOException("Invalid Wyoming data_length=$dataLen")
+        }
+        if (dataLen > 0) {
+            val dataBytes = readExact(input, dataLen)
+            val parsedData = json.parseToJsonElement(String(dataBytes, Charsets.UTF_8)).jsonObject
+            mergedData.putAll(parsedData)
+        }
+
+        val payloadLen = headerJson["payload_length"]?.jsonPrimitive?.intOrNull ?: 0
+        if (payloadLen < 0 || payloadLen > MAX_PAYLOAD_BYTES) {
+            throw IOException("Invalid Wyoming payload_length=$payloadLen")
+        }
+        val payload = if (payloadLen > 0) readExact(input, payloadLen) else null
+        return WyomingEvent(
+            type = type,
+            data = JsonObject(mergedData),
+            payload = payload,
+            version = version
+        )
+    }
+
+    private fun readLineBytes(input: InputStream): ByteArray? {
+        val buf = ByteArrayOutputStream(128)
+        while (true) {
+            val b = input.read()
+            if (b < 0) {
+                return if (buf.size() == 0) null else throw EOFException("Truncated Wyoming header line.")
+            }
+            if (b == '\n'.code) {
+                return buf.toByteArray()
+            }
+            if (b != '\r'.code) {
+                buf.write(b)
+            }
+            if (buf.size() > MAX_HEADER_BYTES) {
+                throw IOException("Wyoming header line exceeded limit.")
+            }
+        }
+    }
+
+    private fun readExact(input: InputStream, length: Int): ByteArray {
+        val buf = ByteArray(length)
+        var offset = 0
+        while (offset < length) {
+            val n = input.read(buf, offset, length - offset)
+            if (n < 0) throw EOFException("Truncated Wyoming frame after $offset/$length bytes.")
+            offset += n
+        }
+        return buf
+    }
+}
+
+interface WyomingSatelliteDelegate {
+    fun areaName(): String = "ORBIT"
+    fun activeWakeWord(): String = "okay_nabu"
+    fun onSatelliteRunStateChanged(running: Boolean) {}
+    fun onTranscriptReceived(text: String) {}
+    fun onAnnouncementRequested(announcement: HaInboundAnnouncement, onFinished: () -> Unit) {
+        onFinished()
+    }
+    fun onTtsPcmReceived(clip: WyomingAudioClip, onFinished: () -> Unit) {
+        onFinished()
+    }
+}
+
+/**
+ * Optional Wyoming satellite TCP server (`_wyoming._tcp.local.`, default port `10700`).
+ * Strictly inert (zero sockets, zero threads) until [start] is invoked.
+ */
+class WyomingSatelliteServer(
+    private val delegate: WyomingSatelliteDelegate = object : WyomingSatelliteDelegate {},
+    private val logger: (String) -> Unit = {}
+) {
+    private val running = AtomicBoolean(false)
+    private val sessions = CopyOnWriteArraySet<SatelliteSession>()
+    private val pool = Executors.newCachedThreadPool { r ->
+        Thread(r, "orbit-wyoming-client").apply { isDaemon = true }
+    }
+
+    @Volatile
+    private var serverSocket: ServerSocket? = null
+
+    @Volatile
+    private var acceptThread: Thread? = null
+
+    @Volatile
+    private var friendlyName: String = "OpenBot Orbit"
+
+    @Volatile
+    var boundPort: Int? = null
+        private set
+
+    fun isRunning(): Boolean = running.get() && boundPort != null
+
+    @Synchronized
+    fun start(port: Int, friendlyName: String = "OpenBot Orbit") {
+        stop()
+        this.friendlyName = friendlyName.ifBlank { "OpenBot Orbit" }
+        val sock = ServerSocket()
+        sock.reuseAddress = true
+        sock.bind(InetSocketAddress(port))
+        serverSocket = sock
+        boundPort = sock.localPort
+        running.set(true)
+        acceptThread = Thread({ acceptLoop(sock) }, "orbit-wyoming-accept").apply {
+            isDaemon = true
+            start()
+        }
+        logger("Wyoming satellite server listening on TCP ${sock.localPort}")
+    }
+
+    @Synchronized
+    fun stop() {
+        running.set(false)
+        boundPort = null
+        val sock = serverSocket
+        serverSocket = null
+        runCatching { sock?.close() }
+        sessions.forEach { it.closeQuietly() }
+        sessions.clear()
+        acceptThread?.let { t ->
+            if (t !== Thread.currentThread()) runCatching { t.join(500L) }
+        }
+        acceptThread = null
+    }
+
+    fun sendWakeAndAudio(wakeWordName: String, pcm16kMono: ByteArray, sampleRateHz: Int = 16_000): Boolean {
+        val target = sessions.firstOrNull { it.isSatelliteActive } ?: sessions.firstOrNull() ?: return false
+        return target.streamWakeAndAudio(wakeWordName, pcm16kMono, sampleRateHz)
+    }
+
+    private fun acceptLoop(sock: ServerSocket) {
+        while (running.get() && !sock.isClosed) {
+            val client = try {
+                sock.accept()
+            } catch (_: IOException) {
+                break
+            }
+            val session = SatelliteSession(client)
+            sessions.add(session)
+            pool.execute {
+                try {
+                    session.serve()
+                } finally {
+                    session.closeQuietly()
+                    sessions.remove(session)
+                }
+            }
+        }
+    }
+
+    private inner class SatelliteSession(private val socket: Socket) {
+        private val input = BufferedInputStream(socket.getInputStream())
+        private val output = BufferedOutputStream(socket.getOutputStream())
+        private val writeLock = Any()
+
+        @Volatile
+        var isSatelliteActive: Boolean = false
+            private set
+
+        private var incomingAudioStream: ByteArrayOutputStream? = null
+        private var incomingRate: Int = 22_050
+        private var incomingChannels: Int = 1
+
+        fun serve() {
+            try {
+                socket.tcpNoDelay = true
+                while (running.get() && !socket.isClosed) {
+                    val event = WyomingEventCodec.readEvent(input) ?: break
+                    handleEvent(event)
+                }
+            } catch (_: EOFException) {
+                // Normal disconnect.
+            } catch (err: Exception) {
+                if (running.get() && !socket.isClosed) {
+                    logger("Wyoming session closed: ${err.javaClass.simpleName}")
+                }
+            } finally {
+                if (isSatelliteActive) {
+                    isSatelliteActive = false
+                    delegate.onSatelliteRunStateChanged(false)
+                }
+            }
+        }
+
+        private fun handleEvent(event: WyomingEvent) {
+            when (event.type) {
+                "describe" -> write(buildInfoEvent())
+                "run-satellite" -> {
+                    isSatelliteActive = true
+                    delegate.onSatelliteRunStateChanged(true)
+                    write(WyomingEvent("satellite-connected"))
+                }
+                "pause-satellite" -> {
+                    isSatelliteActive = false
+                    delegate.onSatelliteRunStateChanged(false)
+                }
+                "transcript" -> {
+                    val text = event.data["text"]?.jsonPrimitive?.content.orEmpty()
+                    if (text.isNotBlank()) delegate.onTranscriptReceived(text)
+                }
+                "synthesize" -> {
+                    val text = event.data["text"]?.jsonPrimitive?.content.orEmpty()
+                    if (text.isNotBlank()) {
+                        delegate.onAnnouncementRequested(
+                            HaInboundAnnouncement(text = text, sourceLabel = "Wyoming TTS")
+                        ) {
+                            runCatching { write(WyomingEvent("played")) }
+                        }
+                    }
+                }
+                "audio-start" -> {
+                    incomingRate = event.data["rate"]?.jsonPrimitive?.intOrNull ?: 22_050
+                    incomingChannels = event.data["channels"]?.jsonPrimitive?.intOrNull ?: 1
+                    incomingAudioStream = ByteArrayOutputStream()
+                }
+                "audio-chunk" -> {
+                    val bytes = event.payload
+                    if (bytes != null && bytes.isNotEmpty()) {
+                        incomingAudioStream?.write(bytes)
+                    }
+                }
+                "audio-stop" -> {
+                    val pcm = incomingAudioStream?.toByteArray()
+                    incomingAudioStream = null
+                    if (pcm != null && pcm.isNotEmpty()) {
+                        delegate.onTtsPcmReceived(WyomingAudioClip(pcm, incomingRate, incomingChannels)) {
+                            runCatching { write(WyomingEvent("played")) }
+                        }
+                    } else {
+                        write(WyomingEvent("played"))
+                    }
+                }
+            }
+        }
+
+        fun streamWakeAndAudio(wakeWordName: String, pcm: ByteArray, sampleRateHz: Int): Boolean {
+            return runCatching {
+                write(
+                    WyomingEvent(
+                        type = "detection",
+                        data = buildJsonObject {
+                            put("name", wakeWordName)
+                            put("timestamp", System.currentTimeMillis())
+                        }
+                    )
+                )
+                write(WyomingEvent("streaming-started"))
+                write(
+                    WyomingEvent(
+                        type = "audio-start",
+                        data = buildJsonObject {
+                            put("rate", sampleRateHz)
+                            put("width", 2)
+                            put("channels", 1)
+                            put("timestamp", 0)
+                        }
+                    )
+                )
+                var offset = 0
+                val chunkBytes = 2048
+                while (offset < pcm.size) {
+                    val end = minOf(pcm.size, offset + chunkBytes)
+                    write(
+                        WyomingEvent(
+                            type = "audio-chunk",
+                            data = buildJsonObject {
+                                put("rate", sampleRateHz)
+                                put("width", 2)
+                                put("channels", 1)
+                            },
+                            payload = pcm.copyOfRange(offset, end)
+                        )
+                    )
+                    offset = end
+                }
+                write(WyomingEvent("audio-stop"))
+                write(WyomingEvent("streaming-stopped"))
+                true
+            }.getOrDefault(false)
+        }
+
+        private fun buildInfoEvent(): WyomingEvent {
+            val attribution = buildJsonObject {
+                put("name", "OpenBot Orbit")
+                put("url", "https://github.com/dcuevasa/openbot-satellite-android")
+            }
+            val data = buildJsonObject {
+                put("asr", JsonArray(emptyList()))
+                put("tts", JsonArray(emptyList()))
+                put("handle", JsonArray(emptyList()))
+                put("intent", JsonArray(emptyList()))
+                put("wake", JsonArray(emptyList()))
+                put(
+                    "mic",
+                    buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("name", "orbit-mic")
+                                put("attribution", attribution)
+                                put("installed", true)
+                                put("description", "Android 16 kHz mono microphone")
+                                put("version", "0.1.0")
+                                put(
+                                    "mic_format",
+                                    buildJsonObject {
+                                        put("rate", 16_000)
+                                        put("width", 2)
+                                        put("channels", 1)
+                                    }
+                                )
+                            }
+                        )
+                    }
+                )
+                put(
+                    "snd",
+                    buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("name", "orbit-speaker")
+                                put("attribution", attribution)
+                                put("installed", true)
+                                put("description", "Android AudioTrack output")
+                                put("version", "0.1.0")
+                                put(
+                                    "snd_format",
+                                    buildJsonObject {
+                                        put("rate", 22_050)
+                                        put("width", 2)
+                                        put("channels", 1)
+                                    }
+                                )
+                            }
+                        )
+                    }
+                )
+                put(
+                    "satellite",
+                    buildJsonObject {
+                        put("name", friendlyName)
+                        put("attribution", attribution)
+                        put("installed", true)
+                        put("description", "OpenBot Orbit voice satellite")
+                        put("version", "0.1.0")
+                        put("area", delegate.areaName())
+                        put("has_vad", true)
+                        put("active_wake_words", buildJsonArray { add(JsonPrimitive(delegate.activeWakeWord())) })
+                        put("max_active_wake_words", 1)
+                        put("supports_trigger", true)
+                    }
+                )
+            }
+            return WyomingEvent(type = "info", data = data)
+        }
+
+        private fun write(event: WyomingEvent) {
+            synchronized(writeLock) {
+                WyomingEventCodec.writeEvent(output, event)
+            }
+        }
+
+        fun closeQuietly() {
+            runCatching { socket.close() }
+        }
+    }
+}
+
+/**
+ * Connectivity prober sending Wyoming `describe` and validating `info` reply.
+ */
+object WyomingEndpointProber {
+    suspend fun probe(endpoint: WyomingHostPort, timeoutMs: Long = 4_000L): Pair<Boolean, String> =
+        withContext(Dispatchers.IO) {
+            val started = System.currentTimeMillis()
+            runCatching {
+                Socket().use { socket ->
+                    socket.connect(InetSocketAddress(endpoint.host, endpoint.port), timeoutMs.toInt())
+                    socket.soTimeout = timeoutMs.toInt()
+                    val out = BufferedOutputStream(socket.getOutputStream())
+                    val input = BufferedInputStream(socket.getInputStream())
+                    WyomingEventCodec.writeEvent(out, WyomingEvent("describe"))
+                    val reply = WyomingEventCodec.readEvent(input)
+                        ?: return@withContext false to "Wyoming ${endpoint.host}:${endpoint.port}: EOF"
+                    val elapsed = System.currentTimeMillis() - started
+                    if (reply.type == "info") {
+                        true to "Wyoming ${endpoint.host}:${endpoint.port}: OK info (${elapsed}ms)"
+                    } else {
+                        false to "Wyoming ${endpoint.host}:${endpoint.port}: unexpected '${reply.type}'"
+                    }
+                }
+            }.getOrElse { err ->
+                false to "Wyoming ${endpoint.host}:${endpoint.port}: FAIL (${err.javaClass.simpleName})"
+            }
+        }
+}
+
+/**
+ * Remote Wyoming STT client (`transcribe` -> `audio-start` -> `audio-chunk` -> `audio-stop` -> `transcript`).
+ */
+class WyomingSttClient(
+    private val endpointProvider: () -> WyomingHostPort?,
+    private val timeoutMs: Long = 15_000L
+) : SttProvider {
+    override val providerId: String = "wyoming_stt"
+    override val protocol: BackendProtocol = BackendProtocol.WYOMING
+
+    override suspend fun transcribe(pcm16kMono: ByteArray, languageTag: String?): String =
+        withContext(Dispatchers.IO) {
+            val endpoint = endpointProvider() ?: throw IOException("Wyoming STT endpoint not configured.")
+            val clip = WyomingWavHelper.decodeWavOrPcm(pcm16kMono, defaultSampleRateHz = 16_000)
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress(endpoint.host, endpoint.port), 5_000)
+                socket.soTimeout = timeoutMs.toInt()
+                val out = BufferedOutputStream(socket.getOutputStream())
+                val input = BufferedInputStream(socket.getInputStream())
+
+                val transcribeData = buildJsonObject {
+                    if (!languageTag.isNullOrBlank()) put("language", languageTag)
+                }
+                WyomingEventCodec.writeEvent(out, WyomingEvent("transcribe", data = transcribeData))
+                WyomingEventCodec.writeEvent(
+                    out,
+                    WyomingEvent(
+                        "audio-start",
+                        data = buildJsonObject {
+                            put("rate", clip.sampleRateHz)
+                            put("width", 2)
+                            put("channels", clip.channels)
+                        }
+                    )
+                )
+                var off = 0
+                while (off < clip.pcm16Le.size) {
+                    val end = minOf(clip.pcm16Le.size, off + 2048)
+                    WyomingEventCodec.writeEvent(
+                        out,
+                        WyomingEvent(
+                            "audio-chunk",
+                            data = buildJsonObject {
+                                put("rate", clip.sampleRateHz)
+                                put("width", 2)
+                                put("channels", clip.channels)
+                            },
+                            payload = clip.pcm16Le.copyOfRange(off, end)
+                        )
+                    )
+                    off = end
+                }
+                WyomingEventCodec.writeEvent(out, WyomingEvent("audio-stop"))
+
+                while (true) {
+                    val ev = WyomingEventCodec.readEvent(input)
+                        ?: throw IOException("Wyoming STT closed before transcript.")
+                    if (ev.type == "transcript") {
+                        return@withContext ev.data["text"]?.jsonPrimitive?.content.orEmpty()
+                    }
+                }
+            }
+            ""
+        }
+}
+
+/**
+ * Remote Wyoming TTS client (`synthesize` -> `audio-start` -> `audio-chunk`* -> `audio-stop` -> WAV).
+ */
+class WyomingTtsClient(
+    private val endpointProvider: () -> WyomingHostPort?,
+    private val timeoutMs: Long = 15_000L
+) : TtsProvider {
+    override val providerId: String = "wyoming_tts"
+    override val protocol: BackendProtocol = BackendProtocol.WYOMING
+
+    override suspend fun synthesizePcm(text: String, voiceId: String?): ByteArray =
+        withContext(Dispatchers.IO) {
+            val endpoint = endpointProvider() ?: throw IOException("Wyoming TTS endpoint not configured.")
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress(endpoint.host, endpoint.port), 5_000)
+                socket.soTimeout = timeoutMs.toInt()
+                val out = BufferedOutputStream(socket.getOutputStream())
+                val input = BufferedInputStream(socket.getInputStream())
+
+                val data = buildJsonObject {
+                    put("text", text)
+                    if (!voiceId.isNullOrBlank()) {
+                        put("voice", buildJsonObject { put("name", voiceId) })
+                    }
+                }
+                WyomingEventCodec.writeEvent(out, WyomingEvent("synthesize", data = data))
+
+                var sampleRate = 22_050
+                var channels = 1
+                val pcmOut = ByteArrayOutputStream()
+                while (true) {
+                    val ev = WyomingEventCodec.readEvent(input) ?: break
+                    when (ev.type) {
+                        "audio-start" -> {
+                            sampleRate = ev.data["rate"]?.jsonPrimitive?.intOrNull ?: 22_050
+                            channels = ev.data["channels"]?.jsonPrimitive?.intOrNull ?: 1
+                        }
+                        "audio-chunk" -> ev.payload?.let { pcmOut.write(it) }
+                        "audio-stop" -> break
+                    }
+                }
+                val pcm = pcmOut.toByteArray()
+                if (pcm.isEmpty()) ByteArray(0) else WyomingWavHelper.encodePcm16MonoWav(pcm, sampleRate, channels)
+            }
+        }
+}

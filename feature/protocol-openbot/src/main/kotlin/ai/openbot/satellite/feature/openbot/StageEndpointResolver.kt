@@ -83,7 +83,12 @@ object StageEndpointResolver {
         return secrets.getSecret(SecretKeys.OPENAI_API_KEY)?.takeIf { it.isNotBlank() }
     }
 
-    fun resolve(settings: HubBackendSettings): ResolvedHubRouting {
+    fun resolve(
+        settings: HubBackendSettings,
+        haEnabled: Boolean = false,
+        wyomingSttEndpoint: String = "",
+        wyomingTtsEndpoint: String = ""
+    ): ResolvedHubRouting {
         val hasGatewayUrl = settings.gatewayWsUrl.isNotBlank()
         val hasOpenAiUrl = settings.openAiBaseUrl.isNotBlank()
 
@@ -91,9 +96,9 @@ object StageEndpointResolver {
         val llmChoice = if (settings.perStageOverridesEnabled) settings.llmStage else StageOverrideChoice.AUTO
         val ttsChoice = if (settings.perStageOverridesEnabled) settings.ttsStage else StageOverrideChoice.AUTO
 
-        val sttBinding = resolveStt(settings, sttChoice, hasGatewayUrl, hasOpenAiUrl)
+        val sttBinding = resolveStt(settings, sttChoice, hasGatewayUrl, hasOpenAiUrl, haEnabled, wyomingSttEndpoint)
         val llmBinding = resolveLlm(settings, llmChoice, hasGatewayUrl, hasOpenAiUrl)
-        val ttsBinding = resolveTts(settings, ttsChoice, hasGatewayUrl, hasOpenAiUrl)
+        val ttsBinding = resolveTts(settings, ttsChoice, hasGatewayUrl, hasOpenAiUrl, haEnabled, wyomingTtsEndpoint)
 
         val gatewayActive = hasGatewayUrl && (
             settings.backendMode == HubBackendMode.OPENBOT_GATEWAY ||
@@ -114,7 +119,9 @@ object StageEndpointResolver {
         s: HubBackendSettings,
         choice: StageOverrideChoice,
         hasGateway: Boolean,
-        hasOpenAi: Boolean
+        hasOpenAi: Boolean,
+        haEnabled: Boolean,
+        wyomingSttEndpoint: String
     ): ResolvedStageBinding {
         val effectiveBase = s.sttBaseUrlOverride.takeIf { s.perStageOverridesEnabled && it.isNotBlank() }
             ?: s.openAiBaseUrl
@@ -138,6 +145,12 @@ object StageEndpointResolver {
                     SecretKeys.STT_API_KEY
                 )
             } else localBinding(s.sttModel)
+            StageOverrideChoice.WYOMING_TCP -> {
+                val ep = s.sttBaseUrlOverride.ifBlank { wyomingSttEndpoint }.trim()
+                if (haEnabled && ep.isNotBlank()) {
+                    ResolvedStageBinding(BackendProtocol.WYOMING, ep, "wyoming-stt", null)
+                } else localBinding(null)
+            }
             else -> localBinding(null)
         }
     }
@@ -178,7 +191,9 @@ object StageEndpointResolver {
         s: HubBackendSettings,
         choice: StageOverrideChoice,
         hasGateway: Boolean,
-        hasOpenAi: Boolean
+        hasOpenAi: Boolean,
+        haEnabled: Boolean,
+        wyomingTtsEndpoint: String
     ): ResolvedStageBinding {
         val effectiveBase = s.ttsBaseUrlOverride.takeIf { s.perStageOverridesEnabled && it.isNotBlank() }
             ?: s.openAiBaseUrl
@@ -199,6 +214,12 @@ object StageEndpointResolver {
                     SecretKeys.TTS_API_KEY
                 )
             } else localBinding(null)
+            StageOverrideChoice.WYOMING_TCP -> {
+                val ep = s.ttsBaseUrlOverride.ifBlank { wyomingTtsEndpoint }.trim()
+                if (haEnabled && ep.isNotBlank()) {
+                    ResolvedStageBinding(BackendProtocol.WYOMING, ep, s.ttsVoice, null)
+                } else localBinding(null)
+            }
             StageOverrideChoice.OPENBOT_GATEWAY -> if (hasGateway) {
                 ResolvedStageBinding(BackendProtocol.OPENBOT_GATEWAY, s.gatewayWsUrl, s.ttsVoice, SecretKeys.GATEWAY_TOKEN)
             } else localBinding(null)

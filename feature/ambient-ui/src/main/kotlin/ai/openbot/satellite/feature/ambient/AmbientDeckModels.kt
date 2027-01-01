@@ -4,6 +4,8 @@ import ai.openbot.satellite.core.contracts.AmbientWidgetKind
 import ai.openbot.satellite.core.contracts.DisplayPanelType
 import ai.openbot.satellite.core.contracts.GatewayLinkState
 import ai.openbot.satellite.core.contracts.GatewayPinboardPayload
+import ai.openbot.satellite.core.contracts.HaEntityTileState
+import ai.openbot.satellite.core.contracts.HaIntegrationLinkState
 import ai.openbot.satellite.core.contracts.PerformanceTier
 import ai.openbot.satellite.core.contracts.WidgetSlotConfig
 import android.content.Context
@@ -60,7 +62,9 @@ data class OrbitWidgetRuntimeSnapshot(
     val lastAnswerFeed: LastAnswerFeed = LastAnswerFeed(),
     val activeTimerSummary: String = "No active timers",
     val isNightDimActive: Boolean = false,
-    val nowMs: Long = System.currentTimeMillis()
+    val nowMs: Long = System.currentTimeMillis(),
+    val haLinkState: HaIntegrationLinkState = HaIntegrationLinkState.DISABLED,
+    val haEntities: Map<String, HaEntityTileState> = emptyMap()
 )
 
 data class AmbientUiPreferences(

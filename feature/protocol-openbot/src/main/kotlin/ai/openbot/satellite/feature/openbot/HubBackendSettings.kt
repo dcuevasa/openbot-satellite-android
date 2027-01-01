@@ -17,6 +17,7 @@ enum class StageOverrideChoice(val id: String, val label: String) {
     AUTO("auto", "Auto"),
     OPENBOT_GATEWAY("gateway_ws", "Gateway WS"),
     OPENAI_HTTP("openai_http", "OpenAI HTTP"),
+    WYOMING_TCP("wyoming_tcp", "Wyoming TCP"),
     ON_DEVICE("on_device", "On-Device");
 
     companion object {

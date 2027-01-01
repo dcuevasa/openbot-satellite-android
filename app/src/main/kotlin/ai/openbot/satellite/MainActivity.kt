@@ -6,6 +6,8 @@ import ai.openbot.satellite.core.contracts.CustomizationSectionDescriptor
 import ai.openbot.satellite.core.contracts.CustomizationSectionProvider
 import ai.openbot.satellite.core.contracts.GatewayLinkState
 import ai.openbot.satellite.core.contracts.GatewayPinboardPayload
+import ai.openbot.satellite.core.contracts.HaEntityTileState
+import ai.openbot.satellite.core.contracts.HaIntegrationLinkState
 import ai.openbot.satellite.core.contracts.InfoBannerControl
 import ai.openbot.satellite.core.contracts.InfoTone
 import ai.openbot.satellite.core.contracts.SelectOption
@@ -20,6 +22,7 @@ import ai.openbot.satellite.feature.voice.LocalTier0ActionKind
 import ai.openbot.satellite.feature.voice.LocalTurnOutcome
 import ai.openbot.satellite.feature.ambient.AgendaItemFeed
 import ai.openbot.satellite.feature.ambient.AmbientPreferencesStore
+import ai.openbot.satellite.feature.ambient.AmbientUiDefaults
 import ai.openbot.satellite.feature.ambient.AmbientUiPreferences
 import ai.openbot.satellite.feature.ambient.ApplianceHealthFeed
 import ai.openbot.satellite.feature.ambient.BurnInMitigationEngine
@@ -28,6 +31,7 @@ import ai.openbot.satellite.feature.ambient.OrbitAmbientCallbacks
 import ai.openbot.satellite.feature.ambient.OrbitAmbientHostView
 import ai.openbot.satellite.feature.ambient.SetupReadinessFeed
 import ai.openbot.satellite.feature.ambient.WeatherFeed
+import ai.openbot.satellite.feature.ha.HaSettingKeys
 import ai.openbot.satellite.feature.openbot.HubBackendMode
 import ai.openbot.satellite.feature.openbot.HubBackendSettings
 import ai.openbot.satellite.feature.openbot.HubSettingKeys
@@ -156,6 +160,49 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
                 }
             }
         }
+
+        override fun onHaEntitiesChanged(
+            linkState: HaIntegrationLinkState,
+            entities: Map<String, HaEntityTileState>
+        ) {
+            runOnUiThread {
+                ambientHostView.updateHaEntitiesFeed(linkState, entities)
+            }
+        }
+
+        override fun onHaMicMuteCommand(muted: Boolean) {
+            runOnUiThread {
+                ambientHostView.updatePreferenceFromExtension("isMicMuted", muted.toString())
+            }
+        }
+
+        override fun onHaNightDimCommand(dimmed: Boolean) {
+            runOnUiThread {
+                ambientHostView.updatePreferenceFromExtension(
+                    "nightDimPolicy",
+                    if (dimmed) NightDimPolicy.ALWAYS_DIM.id else NightDimPolicy.AUTO.id
+                )
+            }
+        }
+
+        override fun onHaWakeWordCommand(wakeWordId: String) {
+            runOnUiThread {
+                val phrase = if (wakeWordId.contains("jarvis", ignoreCase = true)) {
+                    WakeWordPolicy.GOOGLE_HOME_SAFE_ALTERNATIVE.displayPhrase
+                } else {
+                    WakeWordPolicy.DEFAULT_WAKE_WORD.displayPhrase
+                }
+                ambientHostView.updateWakePhrase(phrase)
+            }
+        }
+
+        override fun onExternalPreferencesReloadRequested() {
+            runOnUiThread {
+                ambientHostView.reloadPreferencesFromStore()
+                pushFeedsToAmbientUi()
+                ambientHostView.refreshCustomizationDrawer()
+            }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -187,17 +234,30 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
     }
 
     private fun handleDebugInjectIntent(intent: Intent?) {
-        if (!BuildConfig.DEBUG || intent?.action != VoiceSatelliteService.ACTION_DEBUG_INJECT_WAV) {
-            return
-        }
-        val wavPath = intent.getStringExtra(VoiceSatelliteService.EXTRA_WAV_PATH) ?: return
-        runCatching {
-            startService(
-                Intent(this, VoiceSatelliteService::class.java).apply {
-                    action = VoiceSatelliteService.ACTION_DEBUG_INJECT_WAV
-                    putExtra(VoiceSatelliteService.EXTRA_WAV_PATH, wavPath)
+        if (!BuildConfig.DEBUG || intent == null) return
+        when (intent.action) {
+            VoiceSatelliteService.ACTION_DEBUG_INJECT_WAV -> {
+                val wavPath = intent.getStringExtra(VoiceSatelliteService.EXTRA_WAV_PATH) ?: return
+                runCatching {
+                    startService(
+                        Intent(this, VoiceSatelliteService::class.java).apply {
+                            action = VoiceSatelliteService.ACTION_DEBUG_INJECT_WAV
+                            putExtra(VoiceSatelliteService.EXTRA_WAV_PATH, wavPath)
+                        }
+                    )
                 }
-            )
+            }
+            VoiceSatelliteService.ACTION_DEBUG_APPLY_JSON_CONFIG -> {
+                val cfgPath = intent.getStringExtra(VoiceSatelliteService.EXTRA_CONFIG_PATH) ?: return
+                runCatching {
+                    startService(
+                        Intent(this, VoiceSatelliteService::class.java).apply {
+                            action = VoiceSatelliteService.ACTION_DEBUG_APPLY_JSON_CONFIG
+                            putExtra(VoiceSatelliteService.EXTRA_CONFIG_PATH, cfgPath)
+                        }
+                    )
+                }
+            }
         }
     }
 
@@ -468,11 +528,14 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
                 val t = VoiceSatelliteService.telemetry
                 val effectiveValues = currentValues.toMutableMap().apply {
                     putIfAbsent(HubSettingKeys.BACKEND_MODE, HubBackendMode.DEFAULT.id)
+                    putIfAbsent(HaSettingKeys.ENABLED, "false")
                     put(SecretKeys.GATEWAY_TOKEN, VoiceSatelliteService.maskedSecret(SecretKeys.GATEWAY_TOKEN))
                     put(SecretKeys.OPENAI_API_KEY, VoiceSatelliteService.maskedSecret(SecretKeys.OPENAI_API_KEY))
                     put(SecretKeys.STT_API_KEY, VoiceSatelliteService.maskedSecret(SecretKeys.STT_API_KEY))
                     put(SecretKeys.LLM_API_KEY, VoiceSatelliteService.maskedSecret(SecretKeys.LLM_API_KEY))
                     put(SecretKeys.TTS_API_KEY, VoiceSatelliteService.maskedSecret(SecretKeys.TTS_API_KEY))
+                    put(SecretKeys.HA_ACCESS_TOKEN, VoiceSatelliteService.maskedSecret(SecretKeys.HA_ACCESS_TOKEN))
+                    put(SecretKeys.HA_NOISE_PSK, VoiceSatelliteService.maskedSecret(SecretKeys.HA_NOISE_PSK))
                 }
                 val captureLabel = when {
                     t.isMicMuted -> "Muted (AudioRecord released)"
@@ -494,6 +557,7 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
                     append("• Hub Link: ${t.hubStatusLabel}")
                     if (!t.hubDetail.isNullOrBlank()) append(" (${t.hubDetail})")
                     append("\n• Routing: ${t.hubBackendSummary}")
+                    append("\n• Home Assistant (M5): ${t.haLinkState.defaultLabel} • ${t.haStatusSummary}")
                     if (!t.hubLastTestSummary.isNullOrBlank()) {
                         append("\n• Last Probe: ${t.hubLastTestSummary}")
                     }
@@ -506,6 +570,7 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
                 val stageOptions = StageOverrideChoice.entries.map { SelectOption(it.id, it.label) }
                 val notOfflineRule = SettingVisibilityRule(HubSettingKeys.BACKEND_MODE, notEqualsValue = HubBackendMode.OFFLINE_LOCAL.id)
                 val overridesOnRule = SettingVisibilityRule(HubSettingKeys.PER_STAGE_OVERRIDES_ENABLED, equalsValue = "true")
+                val haEnabledRule = SettingVisibilityRule(HaSettingKeys.ENABLED, equalsValue = "true")
 
                 return CustomizationSectionDescriptor(
                     sectionId = sectionId,
@@ -699,6 +764,112 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
                             isSecret = true,
                             visibilityRule = overridesOnRule
                         ),
+                        ToggleControl(
+                            key = HaSettingKeys.ENABLED,
+                            title = "Home Assistant & Wyoming (M5)",
+                            subtitle = "Optional & disabled by default (0 sockets / 0 mDNS)",
+                            defaultValue = false
+                        ),
+                        ActionControl(
+                            key = "test_ha_connection",
+                            title = "Test HA / ESPHome / Wyoming",
+                            subtitle = "Probes HA WS auth, TCP listeners, Noise PSK & Wyoming",
+                            buttonLabel = "⚡ Test HA",
+                            actionId = "test_hub_connection",
+                            visibilityRule = haEnabledRule
+                        ),
+                        ToggleControl(
+                            key = HaSettingKeys.SHOW_ENTITY_TILES,
+                            title = "Show Smart Home Tiles Card",
+                            subtitle = "Displays live HA_ENTITY_TILES card in the carousel",
+                            defaultValue = false,
+                            visibilityRule = haEnabledRule
+                        ),
+                        TextControl(
+                            key = HaSettingKeys.WS_URL,
+                            title = "Home Assistant URL",
+                            defaultValue = "",
+                            placeholder = "http://homeassistant.local:8123",
+                            maxLength = 160,
+                            visibilityRule = haEnabledRule
+                        ),
+                        TextControl(
+                            key = SecretKeys.HA_ACCESS_TOKEN,
+                            title = "HA Long-Lived Access Token (Keystore)",
+                            defaultValue = VoiceSatelliteService.maskedSecret(SecretKeys.HA_ACCESS_TOKEN),
+                            placeholder = "Long-lived token (AES-256-GCM)",
+                            maxLength = 512,
+                            isSecret = true,
+                            visibilityRule = haEnabledRule
+                        ),
+                        ToggleControl(
+                            key = HaSettingKeys.ASSIST_FAST_PATH_ENABLED,
+                            title = "HA Assist Tier-1 Fast Path",
+                            subtitle = "Runs HA Assist ahead of OpenBot; escalates unmatched queries",
+                            defaultValue = true,
+                            visibilityRule = haEnabledRule
+                        ),
+                        ToggleControl(
+                            key = HaSettingKeys.ESPHOME_ENABLED,
+                            title = "ESPHome Native API (TCP 6053)",
+                            subtitle = "Satellite server for HA auto-discovery & announcements",
+                            defaultValue = true,
+                            visibilityRule = haEnabledRule
+                        ),
+                        ToggleControl(
+                            key = HaSettingKeys.REQUIRE_NOISE_PSK,
+                            title = "Require Noise NNpsk0 Encryption",
+                            subtitle = "Rejects plaintext TCP 6053 connections",
+                            defaultValue = true,
+                            visibilityRule = haEnabledRule
+                        ),
+                        TextControl(
+                            key = SecretKeys.HA_NOISE_PSK,
+                            title = "ESPHome Noise PSK (Keystore)",
+                            defaultValue = VoiceSatelliteService.maskedSecret(SecretKeys.HA_NOISE_PSK),
+                            placeholder = "Base64 32-byte PSK (AES-256-GCM)",
+                            maxLength = 128,
+                            isSecret = true,
+                            visibilityRule = haEnabledRule
+                        ),
+                        ActionControl(
+                            key = "generate_ha_noise_psk",
+                            title = "Generate Noise NNpsk0 Key",
+                            subtitle = "Creates a random 32-byte PSK inside Keystore vault",
+                            buttonLabel = "Generate",
+                            actionId = "generate_ha_noise_psk",
+                            visibilityRule = haEnabledRule
+                        ),
+                        ToggleControl(
+                            key = HaSettingKeys.WYOMING_SATELLITE_ENABLED,
+                            title = "Wyoming Satellite (TCP 10700)",
+                            subtitle = "Exposes describe/info, PCM stream & synthesize/TTS",
+                            defaultValue = false,
+                            visibilityRule = haEnabledRule
+                        ),
+                        ToggleControl(
+                            key = HaSettingKeys.MDNS_ENABLED,
+                            title = "mDNS Discovery Advertising",
+                            subtitle = "Advertises _esphomelib._tcp & _wyoming._tcp when enabled",
+                            defaultValue = true,
+                            visibilityRule = haEnabledRule
+                        ),
+                        TextControl(
+                            key = HaSettingKeys.WYOMING_STT_ENDPOINT,
+                            title = "Wyoming STT Endpoint (Optional)",
+                            defaultValue = "",
+                            placeholder = "host:10300",
+                            maxLength = 120,
+                            visibilityRule = haEnabledRule
+                        ),
+                        TextControl(
+                            key = HaSettingKeys.WYOMING_TTS_ENDPOINT,
+                            title = "Wyoming TTS Endpoint (Optional)",
+                            defaultValue = "",
+                            placeholder = "host:10200",
+                            maxLength = 120,
+                            visibilityRule = haEnabledRule
+                        ),
                         SingleSelectControl(
                             key = "activeWakePhrase",
                             title = "Wake Phrase",
@@ -778,11 +949,29 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
                     ambientHostView.refreshCustomizationDrawer()
                     return
                 }
+                if (key == HaSettingKeys.SHOW_ENTITY_TILES) {
+                    ambientHostView.setSlotEnabledFromExtension(
+                        AmbientUiDefaults.SLOT_SMART_HOME,
+                        newValue.toBooleanStrictOrNull() ?: false
+                    )
+                }
+                if (key == HaSettingKeys.ENABLED && newValue.toBooleanStrictOrNull() == false) {
+                    ambientHostView.setSlotEnabledFromExtension(AmbientUiDefaults.SLOT_SMART_HOME, false)
+                }
                 ambientHostView.updatePreferenceFromExtension(key, newValue)
             }
 
             override fun onActionTriggered(actionId: String) {
                 when (actionId) {
+                    "generate_ha_noise_psk" -> {
+                        val masked = VoiceSatelliteService.generateHaNoisePsk(ambientHostView.currentPreferences())
+                        Toast.makeText(
+                            this@MainActivity,
+                            if (masked.isNotEmpty()) "Noise PSK generated ($masked)." else "Voice service not ready.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        ambientHostView.refreshCustomizationDrawer()
+                    }
                     "test_hub_connection" -> {
                         Toast.makeText(this@MainActivity, "Testing connection…", Toast.LENGTH_SHORT).show()
                         VoiceSatelliteService.testHubConnection(ambientHostView.currentPreferences()) { report ->
@@ -831,6 +1020,10 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
 
     override fun onCancelActiveVoiceTurn() {
         VoiceSatelliteService.cancelActiveTurn()
+    }
+
+    override fun onHaEntityTileTapped(entityId: String, currentIsOn: Boolean) {
+        VoiceSatelliteService.toggleHaEntity(entityId, currentIsOn)
     }
 
     private fun ensurePermissionsAndStartVoiceService(trigger: VoiceServiceStartTrigger) {

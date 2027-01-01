@@ -543,16 +543,17 @@ object AmbientWidgetRegistry {
             AmbientWidgetBlueprint(
                 blueprintId = AmbientWidgetBlueprint.BLUEPRINT_SMART_HOME,
                 displayName = "Smart Home Tiles",
-                description = "Optional entity toggles for future Home Assistant pairing (M5).",
+                description = "Live Home Assistant entity tiles & quick-tap service toggles (optional M5).",
                 kind = AmbientWidgetKind.HA_ENTITY_TILES,
                 defaultColumnSpan = 2,
                 supportedSpans = 2..3,
                 allowMultipleInstances = true,
                 defaultRefreshIntervalSec = 0,
-                availabilityBadge = "M5 Preview",
+                availabilityBadge = "HA M5",
                 defaultConfig = mapOf(
                     "room" to "Room",
-                    "entities" to AmbientWidgetBlueprint.DEFAULT_SMART_HOME_ENTITIES.joinToString(",")
+                    "entities" to AmbientWidgetBlueprint.DEFAULT_SMART_HOME_ENTITIES.joinToString(","),
+                    "customEntities" to ""
                 ),
                 settingsSchema = listOf(
                     TextControl(
@@ -560,6 +561,14 @@ object AmbientWidgetRegistry {
                         title = "Room Name",
                         defaultValue = "Room",
                         quickPresets = listOf("Room", "Desk", "Living", "Bedroom")
+                    ),
+                    TextControl(
+                        key = "customEntities",
+                        title = "Custom HA Entity IDs (CSV)",
+                        subtitle = "Optional entity_ids (e.g. light.desk,switch.fan)",
+                        defaultValue = "",
+                        placeholder = "light.desk,light.room,switch.fan",
+                        maxLength = 160
                     ),
                     MultiSelectControl(
                         key = "entities",

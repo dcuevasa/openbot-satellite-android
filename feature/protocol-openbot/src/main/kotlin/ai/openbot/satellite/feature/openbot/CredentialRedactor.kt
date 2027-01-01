@@ -7,9 +7,9 @@ package ai.openbot.satellite.feature.openbot
 object CredentialRedactor {
     private val BEARER_REGEX = Regex("""(?i)\bBearer\s+[A-Za-z0-9._~+/\-=]+""")
     private val HEADER_KEY_REGEX = Regex("""(?i)\b(x-api-key|api-key|authorization)\s*[:=]\s*([^\s,;]+)""")
-    private val QUERY_SECRET_REGEX = Regex("""(?i)([?&](?:token|api_key|apikey|access_token|key)=)([^&\s]+)""")
+    private val QUERY_SECRET_REGEX = Regex("""(?i)([?&](?:token|api_key|apikey|access_token|noise_psk|psk|key)=)([^&\s]+)""")
     private val JSON_SECRET_REGEX = Regex(
-        """(?i)("(?:token|api_key|apiKey|authorization|access_token|secret|password)"\s*:\s*")([^"]*)(")"""
+        """(?i)("(?:token|api_key|apiKey|authorization|access_token|noise_psk|psk|secret|password)"\s*:\s*")([^"]*)(")"""
     )
 
     fun maskSecret(secret: String?): String {

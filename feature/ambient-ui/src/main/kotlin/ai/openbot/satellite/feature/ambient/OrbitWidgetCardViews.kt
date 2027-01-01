@@ -1,5 +1,7 @@
 package ai.openbot.satellite.feature.ambient
 
+import ai.openbot.satellite.core.contracts.HaEntityTileState
+import ai.openbot.satellite.core.contracts.HaIntegrationLinkState
 import ai.openbot.satellite.core.contracts.PerformanceTier
 import ai.openbot.satellite.core.contracts.WidgetSlotConfig
 import android.content.Context
@@ -46,7 +48,8 @@ data class OrbitCardActions(
     val onStepDriftNow: () -> Unit = {},
     val onOpenCustomize: () -> Unit = {},
     val onTimerSummaryChanged: (String) -> Unit = {},
-    val onSoundCue: (OrbitSoundCue) -> Unit = {}
+    val onSoundCue: (OrbitSoundCue) -> Unit = {},
+    val onHaEntityTileTapped: (entityId: String, currentIsOn: Boolean) -> Unit = { _, _ -> }
 )
 
 /**
@@ -89,7 +92,8 @@ object OrbitCardFactory {
                 context = context,
                 slotId = slot.slotId,
                 columnSpan = slot.columnSpan,
-                onSoundCue = actions.onSoundCue
+                onSoundCue = actions.onSoundCue,
+                onEntityTapped = actions.onHaEntityTileTapped
             )
             else -> PinboardNoteCardView(context, slot.slotId, slot.columnSpan)
         }
@@ -1482,16 +1486,18 @@ class QuickControlsCardView(
 }
 
 /**
- * Optional multi-instance Smart Home entity tiles card (disabled by default until M5 HA pairing).
+ * Optional multi-instance Smart Home entity tiles card backed by Home Assistant WebSocket (`M5`).
+ * Remains disabled by default until Home Assistant is enabled and paired.
  */
 class SmartHomeTilesCardView(
     context: Context,
     slotId: String,
     columnSpan: Int,
-    private val onSoundCue: (OrbitSoundCue) -> Unit = {}
+    private val onSoundCue: (OrbitSoundCue) -> Unit = {},
+    private val onEntityTapped: (entityId: String, currentIsOn: Boolean) -> Unit = { _, _ -> }
 ) : BaseOrbitCardView(context, slotId, columnSpan) {
 
-    private val allCatalog = mapOf(
+    private val allCatalog = linkedMapOf(
         "desk_lamp" to SmartHomeTileFeed("light.desk", "Desk Lamp", "OFF", false),
         "ceiling" to SmartHomeTileFeed("light.room", "Ceiling", "OFF", false),
         "fan" to SmartHomeTileFeed("switch.fan", "Fan", "OFF", false),
@@ -1499,13 +1505,15 @@ class SmartHomeTilesCardView(
         "purifier" to SmartHomeTileFeed("fan.purifier", "Purifier", "OFF", false),
         "blinds" to SmartHomeTileFeed("cover.blinds", "Blinds", "Open", false)
     )
-    private val states = LinkedHashMap<String, SmartHomeTileFeed>()
-    private var selectedKeys: List<String> = AmbientWidgetBlueprint.DEFAULT_SMART_HOME_ENTITIES.toList()
+    private val localStates = LinkedHashMap<String, SmartHomeTileFeed>()
+    private var liveHaEntities: Map<String, HaEntityTileState> = emptyMap()
+    private var haLinkState: HaIntegrationLinkState = HaIntegrationLinkState.DISABLED
+    private var resolvedTiles: List<SmartHomeTileFeed> = emptyList()
     private val grid = LinearLayout(context)
 
     init {
         eyebrowView.text = "SMART HOME"
-        setBadgeText("HA • M5 Preview", AmbientColors.TEXT_MUTED)
+        setBadgeText("HA Disabled", AmbientColors.TEXT_MUTED)
         grid.apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -1513,6 +1521,7 @@ class SmartHomeTilesCardView(
             }
         }
         bodyColumn.addView(grid)
+        resolvedTiles = allCatalog.values.take(4)
         renderTiles()
     }
 
@@ -1520,18 +1529,58 @@ class SmartHomeTilesCardView(
         super.bindSlotAndRuntime(slot, runtime)
         val room = currentSlotConfig.getString("room", "Room")
         eyebrowView.text = room.uppercase(Locale.US)
-        val entities = currentSlotConfig.getStringSet("entities", AmbientWidgetBlueprint.DEFAULT_SMART_HOME_ENTITIES)
-            .ifEmpty { AmbientWidgetBlueprint.DEFAULT_SMART_HOME_ENTITIES }
-        selectedKeys = allCatalog.keys.filter { it in entities }
+        haLinkState = runtime.haLinkState
+        liveHaEntities = runtime.haEntities
+
+        when (haLinkState) {
+            HaIntegrationLinkState.CONNECTED -> setBadgeText(
+                "HA Live",
+                accentPreset.primaryArgb,
+                accentPreset.surfaceTintArgb,
+                ColorMath.withAlphaFraction(accentPreset.primaryArgb, 0.55f)
+            )
+            HaIntegrationLinkState.AUTH_ERROR -> setBadgeText("HA Auth Error", AmbientColors.STATE_CRITICAL)
+            HaIntegrationLinkState.OFFLINE_DEGRADED -> setBadgeText("HA Offline", AmbientColors.STATE_WARNING)
+            HaIntegrationLinkState.CONNECTING -> setBadgeText("HA Connecting…", AmbientColors.TEXT_SECONDARY)
+            HaIntegrationLinkState.READY_UNCONFIGURED -> setBadgeText("HA Unset", AmbientColors.TEXT_MUTED)
+            HaIntegrationLinkState.DISABLED -> setBadgeText("HA Disabled", AmbientColors.TEXT_MUTED)
+        }
+
+        val customCsv = currentSlotConfig.getString("customEntities", "")
+            .split(',')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+
+        resolvedTiles = if (customCsv.isNotEmpty()) {
+            customCsv.take(6).map { entityId ->
+                val fallbackName = entityId.substringAfter('.').replace('_', ' ').replaceFirstChar { it.uppercase(Locale.US) }
+                resolveTile(SmartHomeTileFeed(entityId, fallbackName, "—", false))
+            }
+        } else {
+            val entities = currentSlotConfig.getStringSet("entities", AmbientWidgetBlueprint.DEFAULT_SMART_HOME_ENTITIES)
+                .ifEmpty { AmbientWidgetBlueprint.DEFAULT_SMART_HOME_ENTITIES }
+            allCatalog.entries
+                .filter { it.key in entities }
+                .map { resolveTile(it.value) }
+        }
         renderTiles()
+    }
+
+    private fun resolveTile(fallback: SmartHomeTileFeed): SmartHomeTileFeed {
+        val live = liveHaEntities[fallback.entityId]
+        return if (live != null) {
+            SmartHomeTileFeed(live.entityId, live.friendlyName, live.stateLabel, live.isOn)
+        } else {
+            localStates[fallback.entityId] ?: fallback
+        }
     }
 
     private fun renderTiles() {
         grid.removeAllViews()
-        val cols = if (selectedKeys.size > 4) 3 else 2
-        val tileHeight = if (selectedKeys.size > 4) 44 else 50
+        val cols = if (resolvedTiles.size > 4) 3 else 2
+        val tileHeight = if (resolvedTiles.size > 4) 44 else 50
         var idx = 0
-        while (idx < selectedKeys.size) {
+        while (idx < resolvedTiles.size) {
             val row = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -1539,9 +1588,8 @@ class SmartHomeTilesCardView(
                 }
             }
             for (c in 0 until cols) {
-                if (idx + c >= selectedKeys.size) break
-                val key = selectedKeys[idx + c]
-                val item = states[key] ?: allCatalog.getValue(key)
+                if (idx + c >= resolvedTiles.size) break
+                val item = resolvedTiles[idx + c]
                 val btn = makeChipButton(
                     "${item.label} • ${item.stateLabel}",
                     bgColor = if (item.isOn) accentPreset.surfaceTintArgb else AmbientColors.SURFACE_CHIP,
@@ -1549,12 +1597,19 @@ class SmartHomeTilesCardView(
                     heightDp = tileHeight
                 ) {
                     val toggled = !item.isOn
-                    states[key] = item.copy(isOn = toggled, stateLabel = if (toggled) "ON" else "OFF")
+                    localStates[item.entityId] = item.copy(
+                        isOn = toggled,
+                        stateLabel = if (item.entityId.startsWith("scene.")) "Triggered" else if (toggled) "ON" else "OFF"
+                    )
+                    resolvedTiles = resolvedTiles.map {
+                        if (it.entityId == item.entityId) localStates.getValue(item.entityId) else it
+                    }
                     onSoundCue(if (toggled) OrbitSoundCue.TOGGLE_ON else OrbitSoundCue.TOGGLE_OFF)
                     renderTiles()
+                    onEntityTapped(item.entityId, item.isOn)
                 }
                 row.addView(btn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    if (c < cols - 1 && idx + c + 1 < selectedKeys.size) marginEnd = dp(6)
+                    if (c < cols - 1 && idx + c + 1 < resolvedTiles.size) marginEnd = dp(6)
                 })
             }
             grid.addView(row)

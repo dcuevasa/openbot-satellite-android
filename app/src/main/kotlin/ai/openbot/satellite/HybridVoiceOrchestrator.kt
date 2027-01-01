@@ -4,14 +4,25 @@ import ai.openbot.satellite.core.contracts.AssistantSessionState
 import ai.openbot.satellite.core.contracts.BackendProtocol
 import ai.openbot.satellite.core.contracts.GatewayInboundEvent
 import ai.openbot.satellite.core.contracts.GatewayLinkState
+import ai.openbot.satellite.core.contracts.HaAssistOutcome
+import ai.openbot.satellite.core.contracts.HaEntityTileState
+import ai.openbot.satellite.core.contracts.HaInboundAnnouncement
+import ai.openbot.satellite.core.contracts.HaIntegrationLinkState
 import ai.openbot.satellite.feature.ambient.AgendaItemFeed
 import ai.openbot.satellite.feature.ambient.AmbientUiPreferences
 import ai.openbot.satellite.feature.ambient.ForecastInterval
 import ai.openbot.satellite.feature.ambient.WeatherFeed
 import ai.openbot.satellite.feature.ambient.WeatherIconKind
+import ai.openbot.satellite.feature.ha.AndroidHaMdnsPublisher
+import ai.openbot.satellite.feature.ha.EspHomeServerDeviceState
+import ai.openbot.satellite.feature.ha.HaIntegrationSettings
+import ai.openbot.satellite.feature.ha.HaProtocolCoordinator
+import ai.openbot.satellite.feature.ha.NoiseNNpsk0Handshake
+import ai.openbot.satellite.feature.ha.WyomingWavHelper
 import ai.openbot.satellite.feature.openbot.AndroidKeystoreSecretStore
 import ai.openbot.satellite.feature.openbot.ConnectionTestReport
 import ai.openbot.satellite.feature.openbot.CredentialRedactor
+import ai.openbot.satellite.feature.openbot.DecodedPcmClip
 import ai.openbot.satellite.feature.openbot.GatewayConnectionConfig
 import ai.openbot.satellite.feature.openbot.HubBackendMode
 import ai.openbot.satellite.feature.openbot.HubBackendSettings
@@ -23,6 +34,7 @@ import ai.openbot.satellite.feature.openbot.OpenBotGatewayClient
 import ai.openbot.satellite.feature.openbot.PcmWavCodec
 import ai.openbot.satellite.feature.openbot.RemotePcmAudioPlayer
 import ai.openbot.satellite.feature.openbot.ResolvedHubRouting
+import ai.openbot.satellite.feature.openbot.SecretKeys
 import ai.openbot.satellite.feature.openbot.SecretVault
 import ai.openbot.satellite.feature.openbot.StageEndpointResolver
 import ai.openbot.satellite.feature.voice.LocalOfflineTurnHandler
@@ -40,6 +52,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
@@ -48,11 +61,14 @@ data class HubLinkSnapshot(
     val statusLabel: String = GatewayLinkState.DISABLED_LOCAL_ONLY.defaultLabel,
     val detail: String? = null,
     val activeBackendSummary: String = "Offline Local (M3)",
-    val lastTestSummary: String? = null
+    val lastTestSummary: String? = null,
+    val haLinkState: HaIntegrationLinkState = HaIntegrationLinkState.DISABLED,
+    val haStatusSummary: String = "Disabled (0 sockets / 0 mDNS)"
 )
 
 interface HybridOrchestratorCallbacks {
     fun onLinkSnapshotChanged(snapshot: HubLinkSnapshot)
+    fun onHaEntitiesChanged(linkState: HaIntegrationLinkState, entities: Map<String, HaEntityTileState>) {}
     fun onTurnCaptionUpdated(turnToken: Long, state: AssistantSessionState, caption: String)
     fun onDelegatedReplyReady(
         turnToken: Long,
@@ -71,6 +87,9 @@ interface HybridOrchestratorCallbacks {
     fun onAgendaWidgetPushed(items: List<AgendaItemFeed>)
     fun onPinboardWidgetPushed(payload: ai.openbot.satellite.core.contracts.GatewayPinboardPayload)
     fun onTier0Action(outcome: LocalTurnOutcome)
+    fun onHaMicMuteCommand(muted: Boolean) {}
+    fun onHaNightDimCommand(dimmed: Boolean) {}
+    fun onHaWakeWordCommand(wakeWordId: String) {}
 }
 
 /**
@@ -81,7 +100,7 @@ interface HybridOrchestratorCallbacks {
  * whenever remote backends are unconfigured or unreachable. Never logs tokens/keys.
  */
 class HybridVoiceOrchestrator(
-    context: Context,
+    private val context: Context,
     private val callbacks: HybridOrchestratorCallbacks
 ) : VoiceTurnDelegate {
 
@@ -104,6 +123,39 @@ class HybridVoiceOrchestrator(
         roomLabelProvider = { currentRoomLabel },
         scope = scope,
         onInboundEvent = ::handleGatewayInboundEvent
+    )
+
+    private val haCoordinator = HaProtocolCoordinator(
+        httpClient = httpClient,
+        secretGetter = { key -> secretVault.getSecret(key) },
+        knownSecretsProvider = { secretVault.allKnownValues() },
+        discoveryPublisher = AndroidHaMdnsPublisher(context),
+        onStatusChanged = { _, _ ->
+            publishSnapshot(linkSnapshot.linkState, linkSnapshot.statusLabel, linkSnapshot.detail)
+        },
+        onEntitiesChanged = { state, entities ->
+            callbacks.onHaEntitiesChanged(state, entities)
+        },
+        onAnnouncementRequested = { announcement, onDone ->
+            handleHaInboundAnnouncement(announcement, onDone)
+        },
+        onTtsPcmReceived = { clip, onDone ->
+            val decoded = DecodedPcmClip(clip.pcm16Le, clip.sampleRateHz, clip.channels)
+            remoteAudioPlayer.playAsync(decoded, onDone)
+        },
+        onMicMuteCommand = { muted -> callbacks.onHaMicMuteCommand(muted) },
+        onNightDimCommand = { dimmed -> callbacks.onHaNightDimCommand(dimmed) },
+        onActiveWakeWordChanged = { id -> callbacks.onHaWakeWordCommand(id) },
+        deviceStateProvider = {
+            EspHomeServerDeviceState(
+                micMuted = currentMicMuted,
+                nightDim = currentNightDim,
+                batteryPercent = 80f,
+                activeWakeWordId = currentWakeWordId
+            )
+        },
+        roomLabelProvider = { currentRoomLabel },
+        logger = { msg -> Log.i(TAG, CredentialRedactor.redact(msg, secretVault.allKnownValues())) }
     )
 
     private val openAiStt = OpenAiSttProvider(
@@ -136,10 +188,22 @@ class HybridVoiceOrchestrator(
     private var currentSettings: HubBackendSettings = HubBackendSettings()
 
     @Volatile
+    private var currentHaSettings: HaIntegrationSettings = HaIntegrationSettings()
+
+    @Volatile
     private var currentRouting: ResolvedHubRouting = StageEndpointResolver.resolve(currentSettings)
 
     @Volatile
     private var currentRoomLabel: String = "ORBIT"
+
+    @Volatile
+    private var currentMicMuted: Boolean = false
+
+    @Volatile
+    private var currentNightDim: Boolean = false
+
+    @Volatile
+    private var currentWakeWordId: String = "okay_nabu"
 
     @Volatile
     private var lastTestSummary: String? = null
@@ -175,15 +239,40 @@ class HybridVoiceOrchestrator(
 
     fun applyPreferences(prefs: AmbientUiPreferences) {
         currentRoomLabel = prefs.roomLabel.ifBlank { "ORBIT" }
+        currentMicMuted = prefs.isMicMuted
+        currentNightDim = prefs.nightDimPolicy.id == "always_dim"
+        currentWakeWordId = if (prefs.activeWakePhrase.contains("Jarvis", ignoreCase = true)) "hey_jarvis" else "okay_nabu"
+
         val nextSettings = HubBackendSettings.fromModuleSettings(prefs.moduleSettings)
-        val nextRouting = StageEndpointResolver.resolve(nextSettings)
+        val nextHaSettings = HaIntegrationSettings.fromModuleSettings(prefs.moduleSettings)
+        val nextRouting = StageEndpointResolver.resolve(
+            settings = nextSettings,
+            haEnabled = nextHaSettings.enabled,
+            wyomingSttEndpoint = nextHaSettings.wyomingSttEndpoint,
+            wyomingTtsEndpoint = nextHaSettings.wyomingTtsEndpoint
+        )
         val prevGateway = currentRouting.gatewayWsUrl
         val prevActive = currentRouting.isGatewayActive
+        val prevHaSettings = currentHaSettings
 
         currentSettings = nextSettings
+        currentHaSettings = nextHaSettings
         currentRouting = nextRouting
 
         scope.launch {
+            if (nextHaSettings != prevHaSettings || (!nextHaSettings.enabled && haCoordinator.linkState() != HaIntegrationLinkState.DISABLED)) {
+                val safeNode = nextSettings.deviceId.lowercase().replace(Regex("[^a-z0-9-]"), "-").ifBlank { "openbot-orbit" }
+                haCoordinator.applySettings(
+                    settings = nextHaSettings,
+                    nodeName = safeNode,
+                    friendlyName = "OpenBot Orbit ($currentRoomLabel)",
+                    roomLabel = currentRoomLabel,
+                    macAddress = stableMacFor(safeNode)
+                )
+            } else if (nextHaSettings.enabled) {
+                haCoordinator.pushDeviceStates()
+            }
+
             val nextGwUrl = nextRouting.gatewayWsUrl
             if (nextRouting.isGatewayActive && !nextGwUrl.isNullOrBlank()) {
                 if (nextGwUrl != prevGateway || !prevActive || !gatewayClient.isConnected()) {
@@ -200,6 +289,8 @@ class HybridVoiceOrchestrator(
                     nextRouting.llm.protocol == BackendProtocol.OPENAI_COMPATIBLE ||
                         nextRouting.stt.protocol == BackendProtocol.OPENAI_COMPATIBLE ->
                         Triple(GatewayLinkState.CONNECTED, "OpenAI Ready", nextSettings.llmModel)
+                    nextHaSettings.enabled && haCoordinator.isHaWsConnected() ->
+                        Triple(GatewayLinkState.CONNECTED, "HA Live", currentRoomLabel)
                     nextSettings.backendMode == HubBackendMode.OFFLINE_LOCAL ->
                         Triple(GatewayLinkState.DISABLED_LOCAL_ONLY, "Local M3", "Offline local mode")
                     else ->
@@ -212,6 +303,21 @@ class HybridVoiceOrchestrator(
 
     fun saveSecret(key: String, rawValue: String?, prefs: AmbientUiPreferences) {
         secretVault.putSecret(key, rawValue)
+        if (key == SecretKeys.HA_ACCESS_TOKEN || key == SecretKeys.HA_NOISE_PSK) {
+            scope.launch {
+                val nextHa = HaIntegrationSettings.fromModuleSettings(prefs.moduleSettings)
+                currentHaSettings = nextHa
+                val safeNode = currentSettings.deviceId.lowercase().replace(Regex("[^a-z0-9-]"), "-").ifBlank { "openbot-orbit" }
+                haCoordinator.applySettings(
+                    settings = nextHa,
+                    nodeName = safeNode,
+                    friendlyName = "OpenBot Orbit ($currentRoomLabel)",
+                    roomLabel = currentRoomLabel,
+                    macAddress = stableMacFor(safeNode)
+                )
+            }
+            return
+        }
         if (currentRouting.isGatewayActive && !currentRouting.gatewayWsUrl.isNullOrBlank()) {
             scope.launch {
                 gatewayClient.disconnect()
@@ -227,18 +333,58 @@ class HybridVoiceOrchestrator(
         }
     }
 
+    private fun stableMacFor(nodeName: String): String {
+        val androidId = android.provider.Settings.Secure.getString(
+            context.contentResolver,
+            android.provider.Settings.Secure.ANDROID_ID
+        ).orEmpty()
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest("$nodeName:$androidId".toByteArray())
+        return "02:" + digest.take(5).joinToString(":") { "%02x".format(it) }
+    }
+
+    fun generateAndStoreNoisePsk(prefs: AmbientUiPreferences): String {
+        val psk = NoiseNNpsk0Handshake.generateNoisePskBase64()
+        saveSecret(SecretKeys.HA_NOISE_PSK, psk, prefs)
+        return secretVault.maskedPreview(SecretKeys.HA_NOISE_PSK)
+    }
+
+    fun toggleHaEntity(entityId: String, currentIsOn: Boolean) {
+        scope.launch {
+            haCoordinator.callEntityAction(entityId, currentIsOn)
+        }
+    }
+
     fun testConnectionAsync(prefs: AmbientUiPreferences, onComplete: (ConnectionTestReport) -> Unit) {
         val settings = HubBackendSettings.fromModuleSettings(prefs.moduleSettings)
+        val haSettings = HaIntegrationSettings.fromModuleSettings(prefs.moduleSettings)
         scope.launch {
-            val report = connectionTester.testConnection(settings, secretVault)
+            val baseReport = connectionTester.testConnection(settings, secretVault)
+            val combinedDetails = baseReport.details.toMutableList()
+            var overallOk = baseReport.overallOk
+            var summary = baseReport.summary
+
+            if (haSettings.enabled) {
+                val (haOk, haDetails) = haCoordinator.testHaConnections()
+                if (settings.backendMode == HubBackendMode.OFFLINE_LOCAL && settings.gatewayWsUrl.isBlank() && settings.openAiBaseUrl.isBlank()) {
+                    combinedDetails.clear()
+                    overallOk = haOk
+                    summary = if (haOk) "HA verified (${haDetails.size} check${if (haDetails.size == 1) "" else "s"} OK)" else "HA check failed"
+                } else {
+                    overallOk = overallOk && haOk
+                    summary = if (overallOk) "Connection verified (${combinedDetails.size + haDetails.size} checks OK)" else "Connection check failed"
+                }
+                combinedDetails.addAll(haDetails)
+            }
+
+            val finalReport = ConnectionTestReport(overallOk = overallOk, summary = summary, details = combinedDetails)
             lastTestSummary = buildString {
-                append(report.summary)
-                if (report.details.isNotEmpty()) {
-                    append('\n').append(report.details.joinToString("\n"))
+                append(finalReport.summary)
+                if (finalReport.details.isNotEmpty()) {
+                    append('\n').append(finalReport.details.joinToString("\n"))
                 }
             }
             publishSnapshot(linkSnapshot.linkState, linkSnapshot.statusLabel, linkSnapshot.detail)
-            onComplete(report)
+            onComplete(finalReport)
         }
     }
 
@@ -283,6 +429,11 @@ class HybridVoiceOrchestrator(
                         val wavBytes = PcmWavCodec.encodePcm16MonoWav(pcm16kSamples, sampleRateHz = 16_000)
                         gatewayClient.transcribe(wavBytes, languageTag = null)
                     }
+                    BackendProtocol.WYOMING -> {
+                        callbacks.onTurnCaptionUpdated(turnToken, AssistantSessionState.THINKING, "Transcribing via Wyoming…")
+                        val wavBytes = PcmWavCodec.encodePcm16MonoWav(pcm16kSamples, sampleRateHz = 16_000)
+                        haCoordinator.transcribeViaWyoming(wavBytes, languageTag = null)
+                    }
                     else -> ""
                 }.trim()
 
@@ -298,6 +449,25 @@ class HybridVoiceOrchestrator(
                         emitAuditEvent(transcript, tier0.replyText, tier = "tier0", latencyMs = System.currentTimeMillis() - startedMs)
                         callbacks.onDelegatedReplyReady(turnToken, tier0, null, false)
                         return@launch
+                    }
+
+                    // Stage 2.5: Tier-1 Home Assistant Assist fast path (only when HA mode is enabled & connected).
+                    if (currentHaSettings.enabled && currentHaSettings.assistFastPathEnabled && haCoordinator.isHaWsConnected()) {
+                        val haResult = haCoordinator.runAssistFastPath(transcript)
+                        if (haResult is HaAssistOutcome.Handled) {
+                            ackJob.cancel()
+                            val speaker = buildRemoteTtsSpeakerOrNull(routing, haResult.replyText)
+                            val outcome = LocalTurnOutcome(
+                                promptSummary = transcript,
+                                replyText = haResult.replyText,
+                                sourceLabel = "HA Assist"
+                            )
+                            emitAuditEvent(transcript, haResult.replyText, tier = "ha_assist", latencyMs = System.currentTimeMillis() - startedMs)
+                            callbacks.onDelegatedReplyReady(turnToken, outcome, speaker, false)
+                            return@launch
+                        } else if (haResult is HaAssistOutcome.Escalate) {
+                            Log.i(TAG, "HA Assist escalated (${haResult.reason}); continuing to Tier-2 agent")
+                        }
                     }
                 }
 
@@ -363,18 +533,75 @@ class HybridVoiceOrchestrator(
         routing: ResolvedHubRouting,
         text: String
     ): ((onDone: () -> Unit) -> Unit)? {
-        if (routing.tts.protocol != BackendProtocol.OPENAI_COMPATIBLE || text.isBlank()) {
-            return null
+        if (text.isBlank()) return null
+        return when (routing.tts.protocol) {
+            BackendProtocol.OPENAI_COMPATIBLE -> runCatching {
+                val clip = openAiTts.synthesizeClip(text, voiceId = currentSettings.ttsVoice)
+                if (clip.pcm16Le.isEmpty()) null else { onDone: () -> Unit ->
+                    remoteAudioPlayer.playAsync(clip, onDone)
+                }
+            }.onFailure { err ->
+                val safeMsg = CredentialRedactor.redact(err.message ?: "TTS error", secretVault.allKnownValues())
+                Log.w(TAG, "Remote OpenAI TTS failed, falling back to AndroidTtsProvider: $safeMsg")
+            }.getOrNull()
+            BackendProtocol.WYOMING -> runCatching {
+                val wavBytes = haCoordinator.synthesizeViaWyoming(text, voiceId = currentSettings.ttsVoice)
+                val wyClip = WyomingWavHelper.decodeWavOrPcm(wavBytes, defaultSampleRateHz = 22_050)
+                if (wyClip.pcm16Le.isEmpty()) null else { onDone: () -> Unit ->
+                    remoteAudioPlayer.playAsync(DecodedPcmClip(wyClip.pcm16Le, wyClip.sampleRateHz, wyClip.channels), onDone)
+                }
+            }.onFailure { err ->
+                val safeMsg = CredentialRedactor.redact(err.message ?: "Wyoming TTS error", secretVault.allKnownValues())
+                Log.w(TAG, "Remote Wyoming TTS failed, falling back to AndroidTtsProvider: $safeMsg")
+            }.getOrNull()
+            else -> null
         }
-        return runCatching {
-            val clip = openAiTts.synthesizeClip(text, voiceId = currentSettings.ttsVoice)
-            if (clip.pcm16Le.isEmpty()) null else { onDone: () -> Unit ->
-                remoteAudioPlayer.playAsync(clip, onDone)
+    }
+
+    private fun handleHaInboundAnnouncement(
+        announcement: HaInboundAnnouncement,
+        onFinished: (Boolean) -> Unit
+    ) {
+        scope.launch {
+            val speaker: ((onDone: () -> Unit) -> Unit)? = when {
+                !announcement.mediaUrl.isNullOrBlank() -> runCatching {
+                    httpClient.newCall(Request.Builder().url(announcement.mediaUrl!!).get().build()).execute().use { resp ->
+                        if (!resp.isSuccessful) null
+                        else {
+                            val raw = resp.body?.bytes() ?: ByteArray(0)
+                            val clip = PcmWavCodec.decodeWavOrPcm(raw, defaultSampleRateHz = 16_000)
+                            if (clip.pcm16Le.isEmpty()) null else { onDone: () -> Unit ->
+                                remoteAudioPlayer.playAsync(clip) {
+                                    onDone()
+                                    onFinished(true)
+                                }
+                            }
+                        }
+                    }
+                }.getOrNull()
+                else -> buildRemoteTtsSpeakerOrNull(currentRouting, announcement.text)
             }
-        }.onFailure { err ->
-            val safeMsg = CredentialRedactor.redact(err.message ?: "TTS error", secretVault.allKnownValues())
-            Log.w(TAG, "Remote TTS failed, falling back to AndroidTtsProvider: $safeMsg")
-        }.getOrNull()
+            val displayText = announcement.text.ifBlank { "Home Assistant media playback" }
+            val wrappedSpeaker: ((onDone: () -> Unit) -> Unit)? = if (speaker != null && announcement.mediaUrl.isNullOrBlank()) {
+                { onDone ->
+                    speaker {
+                        onDone()
+                        onFinished(true)
+                    }
+                }
+            } else {
+                speaker
+            }
+            callbacks.onProactiveAnnouncement(
+                text = displayText,
+                sourceLabel = announcement.sourceLabel,
+                externalSpeaker = wrappedSpeaker,
+                listenForFollowUp = announcement.startConversation
+            )
+            if (wrappedSpeaker == null) {
+                onFinished(true)
+            }
+        }
     }
 
     private fun handleGatewayInboundEvent(event: GatewayInboundEvent) {
@@ -454,13 +681,16 @@ class HybridVoiceOrchestrator(
             statusLabel = label,
             detail = detail,
             activeBackendSummary = summary,
-            lastTestSummary = lastTestSummary
+            lastTestSummary = lastTestSummary,
+            haLinkState = haCoordinator.linkState(),
+            haStatusSummary = haCoordinator.statusDetail()
         )
         linkSnapshot = next
         callbacks.onLinkSnapshotChanged(next)
     }
 
     fun release() {
+        haCoordinator.stopAll()
         remoteAudioPlayer.release()
         gatewayClient.release()
         scope.cancel()
