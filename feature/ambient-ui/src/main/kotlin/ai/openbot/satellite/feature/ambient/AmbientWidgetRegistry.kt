@@ -232,7 +232,7 @@ object AmbientWidgetRegistry {
                         subtitle = "Overrides global room name for this card",
                         defaultValue = "",
                         placeholder = "Desk, Studio, Tokyo...",
-                        quickPresets = listOf("ORBIT", "DESK", "STUDIO", "BEDROOM")
+                        quickPresets = listOf("ASSISTANT", "DESK", "STUDIO", "BEDROOM")
                     ),
                     ToggleControl(
                         key = "use24h",

@@ -194,7 +194,7 @@ class HybridVoiceOrchestrator(
     private var currentRouting: ResolvedHubRouting = StageEndpointResolver.resolve(currentSettings)
 
     @Volatile
-    private var currentRoomLabel: String = "ORBIT"
+    private var currentRoomLabel: String = "ASSISTANT"
 
     @Volatile
     private var currentMicMuted: Boolean = false
@@ -238,7 +238,7 @@ class HybridVoiceOrchestrator(
     }
 
     fun applyPreferences(prefs: AmbientUiPreferences) {
-        currentRoomLabel = prefs.roomLabel.ifBlank { "ORBIT" }
+        currentRoomLabel = prefs.roomLabel.ifBlank { "ASSISTANT" }
         currentMicMuted = prefs.isMicMuted
         currentNightDim = prefs.nightDimPolicy.id == "always_dim"
         currentWakeWordId = if (prefs.activeWakePhrase.contains("Jarvis", ignoreCase = true)) "hey_jarvis" else "okay_nabu"
@@ -261,11 +261,11 @@ class HybridVoiceOrchestrator(
 
         scope.launch {
             if (nextHaSettings != prevHaSettings || (!nextHaSettings.enabled && haCoordinator.linkState() != HaIntegrationLinkState.DISABLED)) {
-                val safeNode = nextSettings.deviceId.lowercase().replace(Regex("[^a-z0-9-]"), "-").ifBlank { "openbot-orbit" }
+                val safeNode = nextSettings.deviceId.lowercase().replace(Regex("[^a-z0-9-]"), "-").ifBlank { "reboot-assistant" }
                 haCoordinator.applySettings(
                     settings = nextHaSettings,
                     nodeName = safeNode,
-                    friendlyName = "OpenBot Orbit ($currentRoomLabel)",
+                    friendlyName = "Reboot Assistant ($currentRoomLabel)",
                     roomLabel = currentRoomLabel,
                     macAddress = stableMacFor(safeNode)
                 )
@@ -308,11 +308,11 @@ class HybridVoiceOrchestrator(
             scope.launch {
                 val nextHa = HaIntegrationSettings.fromModuleSettings(prefs.moduleSettings)
                 currentHaSettings = nextHa
-                val safeNode = currentSettings.deviceId.lowercase().replace(Regex("[^a-z0-9-]"), "-").ifBlank { "openbot-orbit" }
+                val safeNode = currentSettings.deviceId.lowercase().replace(Regex("[^a-z0-9-]"), "-").ifBlank { "reboot-assistant" }
                 haCoordinator.applySettings(
                     settings = nextHa,
                     nodeName = safeNode,
-                    friendlyName = "OpenBot Orbit ($currentRoomLabel)",
+                    friendlyName = "Reboot Assistant ($currentRoomLabel)",
                     roomLabel = currentRoomLabel,
                     macAddress = stableMacFor(safeNode)
                 )

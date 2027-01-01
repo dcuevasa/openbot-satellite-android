@@ -34,7 +34,7 @@ zero custom integrations:
 - The app runs an ESPHome Native API server on TCP **6053** (configurable, 1024–65535).
 - Advertising is a **separate opt-in**: with mDNS enabled, the app publishes
   `_esphomelib._tcp.local.` (via `NsdManager`) with the node name, friendly name
-  (`OpenBot Orbit`), platform `ANDROID`, and — when a Noise PSK is set — the encryption
+  (`Reboot Assistant`), platform `ANDROID`, and — when a Noise PSK is set — the encryption
   attribute. Leave mDNS off if your network hygiene forbids advertisement; HA can still be
   pointed at the phone manually.
 - In HA, accept the discovered ESPHome device; it exposes Assist Satellite

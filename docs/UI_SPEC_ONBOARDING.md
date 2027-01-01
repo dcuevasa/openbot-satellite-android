@@ -1,8 +1,8 @@
-# OpenBot Orbit — First-Run Onboarding & Pairing UX
+# Reboot Assistant — First-Run Onboarding & Pairing UX
 
 ## Scope and presentation
 
-Milestone 6 onboarding for a landscape-first Android 10+ appliance, implemented with classic Android Views and `Canvas` (no Compose). Keep the OLED-black Orbit visual language, readable floating panels, and low-luminance accents from the hub. Lock onboarding to `sensorLandscape`; lay out around system bars and `DisplayCutout` insets, never behind a camera hole. Use a two-column frame on wide displays: a 28% step rail and 72% active panel, with 24 dp minimum safe padding, 16 dp panel gutters, and a 48 dp minimum touch target. On narrow landscape displays, collapse the rail to a compact progress header. All form content remains vertically scrollable within the safe area.
+Milestone 6 onboarding for a landscape-first Android 10+ appliance, implemented with classic Android Views and `Canvas` (no Compose). Keep the OLED-black Reboot Assistant visual language, readable floating panels, and low-luminance accents from the hub. Lock onboarding to `sensorLandscape`; lay out around system bars and `DisplayCutout` insets, never behind a camera hole. Use a two-column frame on wide displays: a 28% step rail and 72% active panel, with 24 dp minimum safe padding, 16 dp panel gutters, and a 48 dp minimum touch target. On narrow landscape displays, collapse the rail to a compact progress header. All form content remains vertically scrollable within the safe area.
 
 The flow is linear with Back/Continue and a persistent “Exit setup” action. Save progress after each completed step, but never display credentials in summaries. The five-tap top-left M1 admin/kiosk escape remains unchanged.
 
@@ -10,8 +10,8 @@ The flow is linear with Back/Continue and a persistent “Exit setup” action. 
 
 ### 1. Welcome & microphone
 
-**Title:** “Make this phone your Orbit”
-**Body:** “Orbit listens on-device for your wake phrase. After wake, your request may be sent to the endpoint you choose.”
+**Title:** “Make this phone your Reboot Assistant”
+**Body:** “Reboot Assistant listens on-device for your wake phrase. After wake, your request may be sent to the endpoint you choose.”
 **Actions:** “Allow microphone” and “Continue without microphone”.
 
 Show a short rationale before invoking Android’s microphone runtime permission. If denied, continue with voice wake disabled and explain that it can be enabled in Hub & Voice settings. A permanent denial offers “Open app settings” and “Continue without microphone”; do not loop permission prompts.
@@ -25,11 +25,11 @@ Show a short rationale before invoking Android’s microphone runtime permission
 ### 3. Pair an endpoint
 
 **Title:** “Connect your Gateway”
-**Body:** “Scan a setup QR or import/paste an Orbit config. You’ll enter the bearer token separately.”
+**Body:** “Scan a setup QR or import/paste a Reboot Assistant config. You’ll enter the bearer token separately.”
 **Actions:** “Scan QR code”, “Import config file”, “Paste config”, and “Enter bearer token” on the subsequent review form. Show a short privacy note: “The setup QR/config contains endpoint addresses only—not your bearer token.”
 
 - **Scan QR:** explain camera use, then request camera permission only after “Scan QR code”. CameraX preview has a centered scan frame, torch toggle, and “Import config instead”. Decode with ZXing core. On a permission denial, keep import/paste available; a denied camera must not block setup.
-- **Import config file:** use Android’s system document picker for `.orbitconfig` or `.json`; never request broad storage permission.
+- **Import config file:** use Android’s system document picker for `.rebootconfig` or `.json`; never request broad storage permission.
 - **Paste config:** offer a multiline paste field for the same JSON format. “Read config” parses it; never auto-connect on scan, import, or paste.
 - Successful parse opens review. Show endpoint role, normalized URL, and its security status; allow replacing/importing the config again. Token entry is a separate masked password field with paste support, a visibility toggle, and no clipboard-read automation.
 
@@ -37,12 +37,12 @@ Show a short rationale before invoking Android’s microphone runtime permission
 
 ### 4. Test connection
 
-**Title:** “Test Orbit”
+**Title:** “Test Reboot Assistant”
 **Primary action:** “Run connection test”.
-With microphone permission, offer “Speak a test” and display “Say: ‘Confirm Orbit is connected.’” Otherwise offer “Type a test” with the same phrase in a text field. Show progress as “Connecting…”, then one of:
+With microphone permission, offer “Speak a test” and display “Say: ‘Confirm Reboot Assistant is connected.’” Otherwise offer “Type a test” with the same phrase in a text field. Show progress as “Connecting…”, then one of:
 
 - **Connected:** “Gateway connected. Your endpoint is ready.”
-- **Offline/unreachable:** “Orbit couldn’t reach this endpoint. Check the address and network, or continue in Offline mode.” Actions: “Try again”, “Edit endpoint”, “Continue in Offline mode”.
+- **Offline/unreachable:** “Reboot Assistant couldn’t reach this endpoint. Check the address and network, or continue in Offline mode.” Actions: “Try again”, “Edit endpoint”, “Continue in Offline mode”.
 - **Authentication rejected:** “This bearer token was not accepted. Enter a current token and try again.” Return to the masked token field; do not keep a rejected token.
 - **Offline-mode typed exercise:** accept typed input and show the local `OFFLINE_DEGRADED` result only. Label it "Local test - Gateway still offline"; never imply that the endpoint connected or that a remote round trip succeeded. An unreachable endpoint is kept as "Saved · Offline" without the unverified token; show retry and edit actions.
 
@@ -50,14 +50,14 @@ Never show a success state based only on syntactic URL validation. Do not claim 
 
 ### 5. Optional HOME takeover
 
-**Title:** “Use Orbit as the home screen?”
+**Title:** “Use Reboot Assistant as the home screen?”
 **Body:** “Optional. You can keep your current launcher and change this later.”
-**Actions:** “Set Orbit as home app” and “Not now”. Invoke the Android `ROLE_HOME` chooser; never silently take over HOME or enable device-owner/LockTask mode. Return to this screen if the user cancels the system chooser.
+**Actions:** “Set Reboot Assistant as home app” and “Not now”. Invoke the Android `ROLE_HOME` chooser; never silently take over HOME or enable device-owner/LockTask mode. Return to this screen if the user cancels the system chooser.
 
 ### 6. Done
 
-**Title:** “Orbit is ready”
-Show wake phrase and microphone status, plus Gateway state (“Connected”, “Saved • Offline”, or “Not paired”) and cleartext warning when applicable. **Action:** “Open Orbit”. Link “Hub & Voice settings” for later changes.
+**Title:** “Reboot Assistant is ready”
+Show wake phrase and microphone status, plus Gateway state (“Connected”, “Saved • Offline”, or “Not paired”) and cleartext warning when applicable. **Action:** “Open Reboot Assistant”. Link “Hub & Voice settings” for later changes.
 
 ## Re-entry and editing
 
@@ -69,18 +69,18 @@ Use one compact UTF-8 JSON format for QR payloads and config files:
 
 ```json
 {
-  "format": "openbot.orbit.pair",
+  "format": "reboot.assistant.pair",
   "version": 1,
   "name": "Home Gateway",
   "expiresAt": "2027-01-01T00:00:00Z",
   "endpoints": [
-    { "kind": "gateway", "url": "wss://orbit.example.ts.net/ws/satellite" },
-    { "kind": "api", "url": "https://orbit.example.ts.net" }
+    { "kind": "gateway", "url": "wss://assistant.example.ts.net/ws/satellite" },
+    { "kind": "api", "url": "https://assistant.example.ts.net" }
   ]
 }
 ```
 
-`format`, integer `version`, and `endpoints` are required; `name` and ISO-8601 UTC `expiresAt` are optional. `gateway` is required exactly once; `api` is optional and may appear at most once. Endpoint kinds outside this set are unsupported in M6. A config file uses this same JSON, named `.orbitconfig` or `.json`; QR encodes the JSON directly. Neither format accepts or carries a token. Reject embedded credential fields (including `token`, `bearerToken`, `authorization`, or URL user-info) rather than silently importing them. Do not support pairing codes or exchange flows in M6.
+`format`, integer `version`, and `endpoints` are required; `name` and ISO-8601 UTC `expiresAt` are optional. `gateway` is required exactly once; `api` is optional and may appear at most once. Endpoint kinds outside this set are unsupported in M6. A config file uses this same JSON, named `.rebootconfig` or `.json`; QR encodes the JSON directly. Neither format accepts or carries a token. Reject embedded credential fields (including `token`, `bearerToken`, `authorization`, or URL user-info) rather than silently importing them. Do not support pairing codes or exchange flows in M6.
 
 Validate before saving or connecting:
 
@@ -95,14 +95,14 @@ Validate before saving or connecting:
 
 | Condition | Message and recovery |
 |---|---|
-| Bad/unsupported QR contents | “This isn’t a valid Orbit setup code. Scan another code or import a config file.” |
-| Unsupported schema version | “This setup code uses an unsupported version. Ask for a version 1 Orbit config.” |
+| Bad/unsupported QR contents | “This isn’t a valid Reboot Assistant setup code. Scan another code or import a config file.” |
+| Unsupported schema version | “This setup code uses an unsupported version. Ask for a version 1 Reboot Assistant config.” |
 | Expired QR/config | “This setup code has expired. Ask for a current code or config.” |
 | Cleartext policy rejection | “This unencrypted address isn’t on a permitted local network. Use HTTPS/WSS or a loopback, private-LAN, link-local, ULA, or Tailscale address.” |
 | Invalid URL | “Enter a valid absolute Gateway/API URL using the supported protocol.” |
 | Invalid token | “Enter a bearer token without spaces or line breaks.” |
 | Missing camera permission | “Camera access is off. Import or paste a config instead, or enable camera access in app settings.” |
-| Endpoint unreachable | “Orbit couldn’t reach this endpoint. Check the address and network, or continue in Offline mode.” |
+| Endpoint unreachable | “Reboot Assistant couldn’t reach this endpoint. Check the address and network, or continue in Offline mode.” |
 | Token rejected | “This bearer token was not accepted. Enter a current token and try again.” |
 | Unsupported config endpoint kind | “This config includes an endpoint type not supported yet. Use a Gateway and optional API endpoint.” |
 
@@ -135,5 +135,5 @@ Added from the Security Reviewer's design review of this document. Where earlier
 6. **Network policy at every sink.** `CleartextPolicy` off the main thread before saving and before the test; the guarded client at connect time (local-only DNS, literal and peer checks, no proxy for cleartext). The authenticated test follows no redirects and never downgrades TLS.
 7. **No secondary token copies:** never in saved state, preferences, files, backups, logs, exceptions, notifications or masked previews. The token field disables view state, Autofill, content capture, suggestions and keyboard learning, reports only "Token entered" or "Token empty" to accessibility, is cleared on Back, background and completion, and the window is `FLAG_SECURE` while it is on screen.
 8. **Clipboard:** no listeners, previews or background reads. Paste is a user action in the field; the app neither logs paste failures nor clears the clipboard.
-9. **Ingress.** In-app CameraX/ZXing scanner only, QR format only, one keep-latest analyzer, first result only, then the camera and torch are released; frames are never saved; camera permission is asked only after the scan action and the camera stops on pause. Files come from `ACTION_OPEN_DOCUMENT` with `CATEGORY_OPENABLE`, `content://` only, read once with no persisted permission. No `VIEW`, `SEND` or `orbit://` intent is accepted.
+9. **Ingress.** In-app CameraX/ZXing scanner only, QR format only, one keep-latest analyzer, first result only, then the camera and torch are released; frames are never saved; camera permission is asked only after the scan action and the camera stops on pause. Files come from `ACTION_OPEN_DOCUMENT` with `CATEGORY_OPENABLE`, `content://` only, read once with no persisted permission. No unsolicited `VIEW`, `SEND`, or external pairing-URI intent is accepted.
 10. **Adversarial tests** cover the limits above, DNS and redirect attacks, token handling across background and recreation, and accessibility disclosure.

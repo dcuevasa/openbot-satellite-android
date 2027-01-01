@@ -1,4 +1,4 @@
-# Architecture — `openbot-satellite-android` (`OpenBot Orbit`)
+# Architecture — `openbot-satellite-android` (`Reboot Assistant`)
 
 > **Status:** Architecture v1.0 (Finalized product decisions — ready for Milestone 1)  
 > **Package / App ID:** `ai.openbot.satellite`  
@@ -274,7 +274,7 @@ Detailed rationale lives in [ECOSYSTEM_STANDARDS.md](ECOSYSTEM_STANDARDS.md). Be
   3. **Companion: HA WebSocket (`/api/websocket`)** — Real-time state feeds for `HA_ENTITY_TILES` and Tier-1 Assist fast path.
 - **Samsung SmartThings & Google Home (Honest Limits):**
   - **Do NOT embed a Matter device stack inside the Android APK.** Matter has no generic "third-party voice satellite / custom AOD dashboard" device type, Android's official Matter SDK is a commissioning/controller SDK rather than a certified standalone Matter accessory stack, and certified Matter devices require CSA attestation (DAC/PAA).
-  - **What CAN be exposed realistically once HA exists:** Register `OpenBot Orbit` in Home Assistant via ESPHome Native API, then bridge selected entities (**screen on/off & brightness, mic mute / DND switch, announce trigger button, battery %, ambient sensors**) outward to Google Home and SmartThings over local Matter multi-admin using **`Luligu/matterbridge` (`matterbridge-hass`)** (or a maintained Home Assistant Matter Hub fork). HA's native Matter integration is a controller (not an outbound bridge), and local software Matter bridges require a physical ecosystem hub/border router (Nest Hub / SmartThings Hub) on the same LAN segment.
+  - **What CAN be exposed realistically once HA exists:** Register `Reboot Assistant` in Home Assistant via ESPHome Native API, then bridge selected entities (**screen on/off & brightness, mic mute / DND switch, announce trigger button, battery %, ambient sensors**) outward to Google Home and SmartThings over local Matter multi-admin using **`Luligu/matterbridge` (`matterbridge-hass`)** (or a maintained Home Assistant Matter Hub fork). HA's native Matter integration is a controller (not an outbound bridge), and local software Matter bridges require a physical ecosystem hub/border router (Nest Hub / SmartThings Hub) on the same LAN segment.
 
 ---
 
@@ -357,7 +357,7 @@ All dependencies, schemas, and bundled weights must be **Apache-2.0, MIT, BSD-2/
 | **Power profile** | **Always plugged in (24/7 dedicated mount)** — prioritizes continuous responsiveness, thermal throttling, AC-loss alerting, and OEM 80% charge-limit hygiene over battery conservation. |
 | **Default wake word** | **`microWakeWord` v2 `"Okay Nabu"` + v2 `vad` gate** (Apache-2.0, highest recall) bundled with **`"Hey Jarvis"` (~60 KB) as a 1-tap toggle** for rooms with Google Home/Android speakers; mainstream wake words excluded; modular `WakeWordEngine` SPI preserved. |
 | **Backend priority** | **Standalone / OpenBot-first** (`:feature:protocol-openbot` prioritized ahead of `:feature:protocol-ha`); Home Assistant (ESPHome/Wyoming/HA WS) stays cleanly modular for later. |
-| **Repository** | Private GitHub repo `https://github.com/dcuevasa/openbot-satellite-android`, Apache-2.0, codename `OpenBot Orbit`. |
+| **Repository** | Private GitHub repo `https://github.com/dcuevasa/openbot-satellite-android`, Apache-2.0, codename `Reboot Assistant`. |
 
 ### 11.3 Remaining Engineering Checks (Non-Blocking for M1)
 - **M1 device onboarding modes:** Validate non-Device-Owner `ROLE_HOME` soft-kiosk operation on everyday phones alongside full ADB Device Owner `LockTask` provisioning on factory-reset dedicated mounts.

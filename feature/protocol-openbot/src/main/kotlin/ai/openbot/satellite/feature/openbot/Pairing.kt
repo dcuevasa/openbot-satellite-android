@@ -28,8 +28,8 @@ import java.util.concurrent.TimeUnit
 
 /** Why a setup code, file or field was refused; [message] is the user-facing copy. */
 enum class PairingError(val message: String) {
-    INVALID("This isn't a valid Orbit setup code. Scan another code or import a config file."),
-    UNSUPPORTED_VERSION("This setup code uses an unsupported version. Ask for a version 1 Orbit config."),
+    INVALID("This isn't a valid Reboot Assistant setup code. Scan another code or import a config file."),
+    UNSUPPORTED_VERSION("This setup code uses an unsupported version. Ask for a version 1 Reboot Assistant config."),
     EXPIRED("This setup code has expired. Ask for a current code or config."),
     CLEARTEXT(
         "This unencrypted address isn't on a permitted local network. Use HTTPS/WSS or a loopback, " +
@@ -98,7 +98,7 @@ object PairingConfigParser {
         if (tooDeep(text)) return reject(PairingError.INVALID)
         val root = runCatching { Json.parseToJsonElement(text) as? JsonObject }.getOrNull()
             ?: return reject(PairingError.INVALID)
-        if (hasDuplicateKeys(text) || hasCredential(root) || root.string("format") != "openbot.orbit.pair") {
+        if (hasDuplicateKeys(text) || hasCredential(root) || root.string("format") != "reboot.assistant.pair") {
             return reject(PairingError.INVALID)
         }
 
@@ -309,7 +309,7 @@ object PairingProbe {
                             deviceId = HubBackendSettings.DEFAULT_DEVICE_ID,
                             seq = 1L,
                             payload = buildJsonObject {
-                                put("room", "ORBIT")
+                                put("room", "ASSISTANT")
                                 put("last_seq", 0L)
                                 put("client", "openbot-satellite-android")
                             }

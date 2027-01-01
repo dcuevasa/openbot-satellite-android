@@ -46,7 +46,7 @@ class OpenBotGatewayClient(
     private val baseHttpClient: OkHttpClient,
     private val secretVault: SecretVault,
     private val deviceIdProvider: () -> String = { HubBackendSettings.DEFAULT_DEVICE_ID },
-    private val roomLabelProvider: () -> String = { "ORBIT" },
+    private val roomLabelProvider: () -> String = { "ASSISTANT" },
     private val backoffPolicy: ExponentialBackoffPolicy = ExponentialBackoffPolicy(),
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val onInboundEvent: (GatewayInboundEvent) -> Unit = {}

@@ -127,15 +127,15 @@ class OnboardingInstrumentedTest {
 
     @Test
     fun injectedQrPairsTestsAndStoresTheTokenOnlyInKeystore() {
-        val payload = """{"format":"openbot.orbit.pair","version":1,"name":"Bench","endpoints":[""" +
+        val payload = """{"format":"reboot.assistant.pair","version":1,"name":"Bench","endpoints":[""" +
             """{"kind":"gateway","url":"ws://127.0.0.1:${server.port}/ws/satellite"}]}"""
         ActivityScenario.launch(MainActivity::class.java).use { app ->
             app.click("continue") // microphone already granted
             app.click("wake_Hey Jarvis")
             app.click("continue")
 
-            app.wizard { it.onQrImage(qr("not an orbit code")) }
-            app.await("bad code is reported") { it.textOf("error").startsWith("This isn't a valid Orbit setup code") }
+            app.wizard { it.onQrImage(qr("not a Reboot Assistant code")) }
+            app.await("bad code is reported") { it.textOf("error").startsWith("This isn't a valid Reboot Assistant setup code") }
 
             app.wizard { it.onQrImage(qr(payload)) }
             app.trust()

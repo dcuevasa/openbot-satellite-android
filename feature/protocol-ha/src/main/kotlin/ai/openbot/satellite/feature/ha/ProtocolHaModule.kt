@@ -134,7 +134,7 @@ class HaProtocolCoordinator(
     private val onNightDimCommand: (Boolean) -> Unit = {},
     private val onActiveWakeWordChanged: (String) -> Unit = {},
     private val deviceStateProvider: () -> EspHomeServerDeviceState = { EspHomeServerDeviceState() },
-    private val roomLabelProvider: () -> String = { "ORBIT" },
+    private val roomLabelProvider: () -> String = { "ASSISTANT" },
     private val logger: (String) -> Unit = {}
 ) {
     private val baseHttpClient = httpClient
@@ -246,9 +246,9 @@ class HaProtocolCoordinator(
     @Synchronized
     fun applySettings(
         settings: HaIntegrationSettings,
-        nodeName: String = "openbot-orbit",
-        friendlyName: String = "OpenBot Orbit",
-        roomLabel: String = "ORBIT",
+        nodeName: String = "reboot-assistant",
+        friendlyName: String = "Reboot Assistant",
+        roomLabel: String = "ASSISTANT",
         macAddress: String = "02:00:00:00:00:01"
     ) {
         currentSettings = settings
@@ -320,7 +320,7 @@ class HaProtocolCoordinator(
                     "version" to "2026.1.0",
                     "mac" to cleanMac,
                     "platform" to "ANDROID",
-                    "board" to "openbot-orbit"
+                    "board" to "reboot-assistant"
                 )
                 if (!noisePsk.isNullOrBlank()) {
                     txt["api_encryption"] = NoiseNNpsk0Handshake.PROTOCOL_NAME

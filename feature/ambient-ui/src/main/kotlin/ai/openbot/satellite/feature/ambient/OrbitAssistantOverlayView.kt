@@ -286,13 +286,13 @@ class OrbitAssistantOverlayView(
         visibility = View.VISIBLE
         animStartElapsedMs = SystemClock.elapsedRealtime()
         val eyebrowLabel = when (state) {
-            OrbitAmbientState.WAKE_DETECTED -> "ORBIT WAKE"
+            OrbitAmbientState.WAKE_DETECTED -> "WAKE"
             OrbitAmbientState.LISTENING -> "LISTENING"
             OrbitAmbientState.THINKING -> "THINKING"
             OrbitAmbientState.SPEAKING -> "SPEAKING"
             OrbitAmbientState.ANNOUNCING -> "ANNOUNCEMENT"
             OrbitAmbientState.ERROR_TRANSIENT -> "TURN ERROR"
-            else -> "ORBIT"
+            else -> "ASSISTANT"
         }
         val stateColor = when (state) {
             OrbitAmbientState.THINKING -> AmbientColors.STATE_THINKING
@@ -330,7 +330,7 @@ class OrbitAssistantOverlayView(
         val prompt = "What’s on my afternoon schedule?"
         val answer = "Architecture Review starts at 16:00. Device health is nominal and USB-powered at 80%."
 
-        showState(OrbitAmbientState.WAKE_DETECTED, "Listening…", "Orbit Horizon active • demo turn")
+        showState(OrbitAmbientState.WAKE_DETECTED, "Listening…", "Demo turn")
 
         scheduleStep(200L) {
             showState(OrbitAmbientState.LISTENING, "“What’s on my…”", "Streaming synthetic mic envelope")

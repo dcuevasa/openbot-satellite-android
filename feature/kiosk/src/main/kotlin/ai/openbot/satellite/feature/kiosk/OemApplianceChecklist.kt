@@ -21,7 +21,7 @@ object OemGuidanceResolver {
                 OemChecklistItem(
                     id = "xiaomi_autostart",
                     title = "Enable Autostart",
-                    instructions = "Settings > Apps > Permissions > Background autostart > enable OpenBot Orbit."
+                    instructions = "Settings > Apps > Permissions > Background autostart > enable Reboot Assistant."
                 ),
                 OemChecklistItem(
                     id = "xiaomi_battery",
@@ -31,7 +31,7 @@ object OemGuidanceResolver {
                 OemChecklistItem(
                     id = "xiaomi_lock_recents",
                     title = "Lock in Recents",
-                    instructions = "Open Recents, long-press OpenBot Orbit, and tap the padlock icon."
+                    instructions = "Open Recents, long-press Reboot Assistant, and tap the padlock icon."
                 ),
                 OemChecklistItem(
                     id = "xiaomi_home_fallback",
@@ -54,7 +54,7 @@ object OemGuidanceResolver {
                 OemChecklistItem(
                     id = "samsung_sleeping_apps",
                     title = "Disable Sleeping Apps",
-                    instructions = "Device care > Battery > Background usage limits > turn off Put unused apps to sleep and add OpenBot Orbit to Never auto sleeping."
+                    instructions = "Device care > Battery > Background usage limits > turn off Put unused apps to sleep and add Reboot Assistant to Never auto sleeping."
                 ),
                 OemChecklistItem(
                     id = "samsung_charge_limit",
@@ -95,12 +95,12 @@ object OemGuidanceResolver {
                 OemChecklistItem(
                     id = "generic_battery",
                     title = "Disable Battery Optimization",
-                    instructions = "Settings > Apps > OpenBot Orbit > Battery > set to Unrestricted / Don't optimize."
+                    instructions = "Settings > Apps > Reboot Assistant > Battery > set to Unrestricted / Don't optimize."
                 ),
                 OemChecklistItem(
                     id = "generic_home",
                     title = "Set as Default Home Launcher",
-                    instructions = "Settings > Apps > Default apps > Home app > select OpenBot Orbit for automatic boot recovery."
+                    instructions = "Settings > Apps > Default apps > Home app > select Reboot Assistant for automatic boot recovery."
                 ),
                 OemChecklistItem(
                     id = "generic_charge_limit",

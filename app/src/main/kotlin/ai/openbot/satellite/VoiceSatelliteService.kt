@@ -567,7 +567,7 @@ class VoiceSatelliteService : Service() {
             val inst = activeInstance ?: return
             val activePhrase = telemetry.activeWakeWord.displayPhrase
             val engineMode = if (inst.ttsProvider?.isSystemTtsReady == true) "Android TTS" else "offline caption fallback"
-            val reply = "OpenBot Orbit voice is active in $roomLabel using $activePhrase with $engineMode."
+            val reply = "Reboot Assistant voice is active in $roomLabel using $activePhrase with $engineMode."
             inst.audioPipeline?.triggerLocalSpeakTest(replyText = reply, promptSummary = "Offline TTS Check")
         }
 

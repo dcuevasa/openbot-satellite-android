@@ -21,7 +21,7 @@ enum class OrbitSoundTheme(
     ),
     ORBIT_GLASS(
         id = "orbit_glass",
-        displayName = "Orbit Glass",
+        displayName = "Glass",
         subtitle = "Synthesized — warm damped glass harmonics & airy bell shimmer",
         source = SoundPackSource.PROCEDURAL_SYNTH
     ),

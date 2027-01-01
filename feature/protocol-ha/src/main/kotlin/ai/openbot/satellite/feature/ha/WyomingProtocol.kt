@@ -250,7 +250,7 @@ object WyomingEventCodec {
 }
 
 interface WyomingSatelliteDelegate {
-    fun areaName(): String = "ORBIT"
+    fun areaName(): String = "ASSISTANT"
     fun activeWakeWord(): String = "okay_nabu"
     fun onSatelliteRunStateChanged(running: Boolean) {}
     fun onTranscriptReceived(text: String) {}
@@ -293,7 +293,7 @@ class WyomingSatelliteServer(
     private var acceptThread: Thread? = null
 
     @Volatile
-    private var friendlyName: String = "OpenBot Orbit"
+    private var friendlyName: String = "Reboot Assistant"
 
     @Volatile
     var boundPort: Int? = null
@@ -314,7 +314,7 @@ class WyomingSatelliteServer(
     fun start(
         port: Int,
         allowedClients: Set<InetAddress>,
-        friendlyName: String = "OpenBot Orbit",
+        friendlyName: String = "Reboot Assistant",
         bindAddress: InetAddress = InetAddress.getByName("127.0.0.1"),
         authToken: String? = null
     ) {
@@ -325,7 +325,7 @@ class WyomingSatelliteServer(
         this.authToken = authToken?.takeIf { it.isNotBlank() }
         require(allowedClients.isNotEmpty()) { "Wyoming needs at least one allowed client address." }
         this.allowedClients = allowedClients
-        this.friendlyName = friendlyName.ifBlank { "OpenBot Orbit" }
+        this.friendlyName = friendlyName.ifBlank { "Reboot Assistant" }
         val sock = ServerSocket()
         sock.reuseAddress = true
         sock.bind(InetSocketAddress(bindAddress, port), MAX_SESSIONS)
@@ -625,7 +625,7 @@ class WyomingSatelliteServer(
 
         private fun buildInfoEvent(): WyomingEvent {
             val attribution = buildJsonObject {
-                put("name", "OpenBot Orbit")
+                put("name", "Reboot Assistant")
                 put("url", "https://github.com/dcuevasa/openbot-satellite-android")
             }
             val data = buildJsonObject {
@@ -639,7 +639,7 @@ class WyomingSatelliteServer(
                     buildJsonArray {
                         add(
                             buildJsonObject {
-                                put("name", "orbit-mic")
+                                put("name", "reboot-assistant-mic")
                                 put("attribution", attribution)
                                 put("installed", true)
                                 put("description", "Android 16 kHz mono microphone")
@@ -661,7 +661,7 @@ class WyomingSatelliteServer(
                     buildJsonArray {
                         add(
                             buildJsonObject {
-                                put("name", "orbit-speaker")
+                                put("name", "reboot-assistant-speaker")
                                 put("attribution", attribution)
                                 put("installed", true)
                                 put("description", "Android AudioTrack output")
@@ -684,7 +684,7 @@ class WyomingSatelliteServer(
                         put("name", friendlyName)
                         put("attribution", attribution)
                         put("installed", true)
-                        put("description", "OpenBot Orbit voice satellite")
+                        put("description", "Reboot Assistant voice satellite")
                         put("version", "0.1.0")
                         put("area", delegate.areaName())
                         put("has_vad", true)

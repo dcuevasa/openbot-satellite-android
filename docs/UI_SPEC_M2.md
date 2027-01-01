@@ -1,4 +1,4 @@
-# Milestone 2 UI/UX Specification — Modular OLED-First Ambient UI (`OpenBot Orbit`)
+# Milestone 2 UI/UX Specification — Modular OLED-First Ambient UI (`Reboot Assistant`)
 
 > **Status:** Implementation-Ready Specification (Milestone 2 — `:feature:ambient-ui` + `:app` host integration)  
 > **Target Stack:** Classic Android Views + Hardware `Canvas` on Platform `Activity` (`minSdk 29`, `compileSdk 37` — zero Jetpack Compose, WebView, or Flutter runtime)  
@@ -9,7 +9,7 @@
 
 ## 1. Design Direction & Experience Principles
 
-OpenBot Orbit turns a repurposed plugged-in Android phone into a dedicated **landscape tabletop/desk home-assistant hub**. The interface balances across-room legibility (`1–2 m`), tactile spatial motion when touched or woken, and strict `0 Hz` low-luminance OLED discipline at rest:
+Reboot Assistant turns a repurposed plugged-in Android phone into a dedicated **landscape tabletop/desk home-assistant hub**. The interface balances across-room legibility (`1–2 m`), tactile spatial motion when touched or woken, and strict `0 Hz` low-luminance OLED discipline at rest:
 
 1. **Spatial Floating Carousel (Modernized Horizontal Deck):**  
    Widgets live as elevated floating cards gliding horizontally across deep space—inspired by the tactile spatial focus and horizontal card flow of classic console blade/carousel interfaces, reimagined with **razor-sharp contemporary dark-glass precision** (zero retro neon greens, zero glossy plastic bevels, zero 2000s skeuomorphism).

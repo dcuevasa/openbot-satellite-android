@@ -75,13 +75,13 @@ data class HubBackendSettings(
             "stt=${sttStage.id}, llm=${llmStage.id}, tts=${ttsStage.id})"
 
     companion object {
-        const val DEFAULT_DEVICE_ID = "orbit-satellite"
+        const val DEFAULT_DEVICE_ID = "reboot-assistant"
         const val DEFAULT_LLM_MODEL = "gpt-4o-mini"
         const val DEFAULT_STT_MODEL = "whisper-1"
         const val DEFAULT_TTS_MODEL = "tts-1"
         const val DEFAULT_TTS_VOICE = "alloy"
         const val DEFAULT_SYSTEM_PROMPT =
-            "You are OpenBot Orbit, a concise, helpful home voice assistant. Reply in 1 to 2 short sentences suitable for speech."
+            "You are Reboot Assistant, a concise, helpful home voice assistant. Reply in 1 to 2 short sentences suitable for speech."
 
         fun fromModuleSettings(map: Map<String, String>): HubBackendSettings = HubBackendSettings(
             backendMode = HubBackendMode.fromId(map[HubSettingKeys.BACKEND_MODE]),

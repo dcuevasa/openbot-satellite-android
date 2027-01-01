@@ -369,7 +369,7 @@ class ClockCardView(
     private var showWakeFooter: Boolean = true
 
     init {
-        eyebrowView.text = "ORBIT"
+        eyebrowView.text = "ASSISTANT"
         setBadgeText("WED • DEC 30")
 
         val heroFrame = FrameLayout(context).apply {

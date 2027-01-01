@@ -90,7 +90,7 @@ data class AmbientUiPreferences(
     val clockStyle: ClockVisualStyle = ClockVisualStyle.TYPOGRAPHIC,
     val lastAnswerTtlSec: Int = 90,
     val autoReturnToClock: Boolean = true,
-    val roomLabel: String = "ORBIT",
+    val roomLabel: String = "ASSISTANT",
     val activeWakePhrase: String = "Okay Nabu",
     val explicitDeckCustomized: Boolean = false,
     val moduleSettings: Map<String, String> = emptyMap()
@@ -334,7 +334,7 @@ data class AmbientUiPreferences(
             )
             "burnInDriftEnabled" -> copy(burnInDriftEnabled = value.toBooleanStrictOrNull() ?: burnInDriftEnabled)
             "driftAmplitudeOverridePx" -> copy(driftAmplitudeOverridePx = value.toIntOrNull() ?: driftAmplitudeOverridePx)
-            "roomLabel" -> copy(roomLabel = value.ifBlank { "ORBIT" })
+            "roomLabel" -> copy(roomLabel = value.ifBlank { "ASSISTANT" })
             "activeWakePhrase" -> copy(activeWakePhrase = value.ifBlank { "Okay Nabu" })
             "isMicMuted" -> copy(isMicMuted = value.toBooleanStrictOrNull() ?: isMicMuted)
             else -> copy(moduleSettings = moduleSettings + (key to value))
@@ -817,7 +817,7 @@ object AmbientPreferencesCodec {
                 clockStyle = ClockVisualStyle.fromId(map["clockStyle"] as? String),
                 lastAnswerTtlSec = (map["lastAnswerTtlSec"] as? Number)?.toInt() ?: 90,
                 autoReturnToClock = (map["autoReturnToClock"] as? Boolean) ?: true,
-                roomLabel = ((map["roomLabel"] as? String)?.takeIf { it.isNotBlank() }) ?: "ORBIT",
+                roomLabel = ((map["roomLabel"] as? String)?.takeIf { it.isNotBlank() }) ?: "ASSISTANT",
                 activeWakePhrase = ((map["activeWakePhrase"] as? String)?.takeIf { it.isNotBlank() }) ?: "Okay Nabu",
                 explicitDeckCustomized = (map["explicitDeckCustomized"] as? Boolean) ?: false,
                 moduleSettings = moduleSettings

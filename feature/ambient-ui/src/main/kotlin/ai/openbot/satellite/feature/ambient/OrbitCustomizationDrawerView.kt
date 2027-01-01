@@ -119,7 +119,7 @@ class OrbitCustomizationDrawerView(
         }
         header.addView(
             TextView(context).apply {
-                text = "Customize Orbit"
+                text = "Customize"
                 textSize = 17f
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 setTextColor(AmbientColors.TEXT_HERO_IDLE)

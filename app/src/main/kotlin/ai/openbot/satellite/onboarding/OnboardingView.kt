@@ -326,14 +326,14 @@ class OnboardingView(
     }
 
     private fun welcome() {
-        title("Make this phone your Orbit")
-        say("Orbit listens on-device for your wake phrase. After wake, your request may be sent to the endpoint you choose.")
+        title("Make this phone your Reboot Assistant")
+        say("Reboot Assistant listens on-device for your wake phrase. After wake, your request may be sent to the endpoint you choose.")
         if (host.hasMicPermission()) {
             say("Microphone access is on.")
             button("Continue", primary = true, tag = "continue") { advance() }
             return
         }
-        say("Android will ask for the microphone so Orbit can hear the wake phrase.")
+        say("Android will ask for the microphone so Reboot Assistant can hear the wake phrase.")
         if (micDenied) {
             say("Voice wake stays off. You can enable it later in Hub & Voice settings.", WARN)
         }
@@ -370,7 +370,7 @@ class OnboardingView(
 
     private fun choose() {
         title("Connect your Gateway")
-        say("Scan a setup QR or import/paste an Orbit config. You'll enter the bearer token separately.")
+        say("Scan a setup QR or import/paste a Reboot Assistant config. You'll enter the bearer token separately.")
         say("The setup QR/config contains endpoint addresses only\u2014not your bearer token.", MUTED)
         pendingError?.let { error(it) }
         button("Scan QR code", primary = true, tag = "scan") {
@@ -405,7 +405,7 @@ class OnboardingView(
 
     private fun paste() {
         title("Paste config")
-        val field = field("Orbit config JSON", "paste_field").apply {
+        val field = field("Reboot Assistant config JSON", "paste_field").apply {
             filters = arrayOf(InputFilter.LengthFilter(PairingConfigParser.MAX_FILE_BYTES + 1))
             isSaveEnabled = false
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
@@ -539,7 +539,7 @@ class OnboardingView(
 
     private fun outcome(result: PairingProbeResult) = when (result) {
         PairingProbeResult.CONNECTED -> "Gateway connected. Your endpoint is ready."
-        else -> "Orbit couldn't reach this endpoint. Check the address and network, or continue in Offline mode." +
+        else -> "Reboot Assistant couldn't reach this endpoint. Check the address and network, or continue in Offline mode." +
             if (host.vault.hasSecret(SecretKeys.GATEWAY_TOKEN)) ""
             else " Saved \u2022 Offline. The token was not stored; enter it again when the endpoint is reachable."
     }
@@ -547,7 +547,7 @@ class OnboardingView(
     private var testStatus: TextView? = null
 
     private fun test() {
-        title("Test Orbit")
+        title("Test Reboot Assistant")
         testStatus = say(testMessage ?: "Not tested yet.").apply {
             tag = "test_status"
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -555,14 +555,14 @@ class OnboardingView(
         if (probing) return
         button("Run connection test", primary = true, tag = "run_test") { runTest() }
         if (host.hasMicPermission()) {
-            say("Spoken test: say \"${host.wakePhrase()}\", then \"Confirm Orbit is connected.\"", MUTED)
+            say("Spoken test: say \"${host.wakePhrase()}\", then \"Confirm Reboot Assistant is connected.\"", MUTED)
             spokenTestResult = say("").apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
         }
-        val typed = field("Type a test: Confirm Orbit is connected.", "typed_test")
+        val typed = field("Type a test: Confirm Reboot Assistant is connected.", "typed_test")
         add(typed)
         val typedResult = say("").apply { tag = "typed_result" }
         button("Run local test", tag = "local_test") {
-            val words = typed.text.toString().trim().ifEmpty { "Confirm Orbit is connected." }
+            val words = typed.text.toString().trim().ifEmpty { "Confirm Reboot Assistant is connected." }
             val reply = LocalOfflineTurnHandler.evaluateTier0Command(words)?.replyText
                 ?: "Only on-device commands work without the Gateway."
             val label = if (progress.status == GatewayStatus.CONNECTED) "Local test - not sent to the Gateway"
@@ -599,25 +599,25 @@ class OnboardingView(
     }
 
     private fun home() {
-        title("Use Orbit as the home screen?")
+        title("Use Reboot Assistant as the home screen?")
         say("Optional. You can keep your current launcher and change this later.")
         if (host.isHomeRoleHeld()) {
-            say("Orbit is your home screen.")
+            say("Reboot Assistant is your home screen.")
             button("Continue", primary = true, tag = "continue") { advance() }
             return
         }
-        button("Set Orbit as home app", primary = true, tag = "set_home") { host.requestHomeRole() }
+        button("Set Reboot Assistant as home app", primary = true, tag = "set_home") { host.requestHomeRole() }
         button("Not now", tag = "not_now") { advance() }
     }
 
     private fun done() {
-        title("Orbit is ready")
+        title("Reboot Assistant is ready")
         say("Wake phrase: ${host.wakePhrase()}")
         say("Microphone: ${if (host.hasMicPermission()) "On" else "Off (voice wake disabled)"}")
         say("Gateway: ${progress.status.label}").tag = "done_status"
         if (config?.cleartext == true) say("\u26a0 ${CleartextPolicy.WARNING}", WARN)
         say("Change these later under Customize \u2192 Hub & Voice.", MUTED)
-        button("Open Orbit", primary = true, tag = "open") {
+        button("Open Reboot Assistant", primary = true, tag = "open") {
             progress.dismissed = true
             close()
         }

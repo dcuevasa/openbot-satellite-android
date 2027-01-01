@@ -1,6 +1,6 @@
-# openbot-satellite-android (`OpenBot Orbit`)
+# Reboot Assistant
 
-Lean, native Kotlin Android voice satellite and OLED-first ambient display shell designed to repurpose older plugged-in Android phones (`minSdk 29`, Android 10+) as dedicated 24/7 standalone home assistants for **OpenBot**, with optional modular **Home Assistant** discovery later.
+Reboot Assistant is a lean, native Kotlin Android voice satellite and OLED-first ambient display shell designed to repurpose older plugged-in Android phones (`minSdk 29`, Android 10+) as dedicated 24/7 home assistants. It connects to **OpenBot** as a backend, with optional modular **Home Assistant** discovery.
 
 Licensed under **Apache License 2.0** (see [LICENSE](LICENSE) and [NOTICE](NOTICE)).
 
@@ -44,7 +44,7 @@ Licensed under **Apache License 2.0** (see [LICENSE](LICENSE) and [NOTICE](NOTIC
    - **OpenAI-Compat** — set the OpenAI-compatible base URL, models, and API key; see [docs/DEPLOY_ENDPOINTS.md](docs/DEPLOY_ENDPOINTS.md).
    - **OpenBot Gateway** — set the Gateway `wss://` URL and token (server TBD; protocol spec only, see [docs/GATEWAY_PROTOCOL.md](docs/GATEWAY_PROTOCOL.md)).
 3. Run **Test Connection** and fix anything it flags (see the troubleshooting table in DEPLOY_ENDPOINTS.md).
-4. *(Coming in M6 item 3; not in the app yet.)* First-run onboarding will import endpoint addresses by QR scan, config file (`.orbitconfig`/`.json`), or pasted config — one versioned JSON format (`format: "openbot.orbit.pair"`, `version: 1`; see DEPLOY_ENDPOINTS.md §5). The config never carries a token: enter the bearer token separately on the review screen; it is stored only in the Android Keystore vault.
+4. First-run onboarding imports endpoint addresses by QR scan, config file (`.rebootconfig`/`.json`), or pasted config — one versioned JSON format (`format: "reboot.assistant.pair"`, `version: 1`; see DEPLOY_ENDPOINTS.md §5). The config never carries a token: enter the bearer token separately on the review screen; it is stored only in the Android Keystore vault.
 5. Optional: enable Home Assistant per [docs/DEPLOY_HOME_ASSISTANT.md](docs/DEPLOY_HOME_ASSISTANT.md).
 
 ## Prerequisites & Building

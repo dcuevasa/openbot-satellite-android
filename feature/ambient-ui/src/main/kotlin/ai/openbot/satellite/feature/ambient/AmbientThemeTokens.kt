@@ -1,7 +1,7 @@
 package ai.openbot.satellite.feature.ambient
 
 /**
- * OLED-first visual design tokens for OpenBot Orbit (Milestone 2).
+ * OLED-first visual design tokens for Reboot Assistant (Milestone 2).
  *
  * Uses pure ARGB integer constants so unit tests run on the host JVM without
  * Android framework mocks.
@@ -47,7 +47,7 @@ enum class AccentPreset(
 ) {
     ORBIT_CYAN(
         id = "orbit_cyan",
-        displayName = "Orbit Cyan",
+        displayName = "Cyan",
         primaryArgb = 0xFF38BDF8.toInt(),
         glowArgb = 0xFF0EA5E9.toInt(),
         surfaceTintArgb = 0x1F38BDF8

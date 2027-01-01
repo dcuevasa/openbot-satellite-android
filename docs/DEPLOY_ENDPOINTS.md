@@ -1,6 +1,6 @@
 # Deployment: STT / Agent / TTS Endpoints
 
-> Applies to `openbot-satellite-android` (`OpenBot Orbit`, package `ai.openbot.satellite`, `minSdk 29`).
+> Applies to `openbot-satellite-android` (`Reboot Assistant`, package `ai.openbot.satellite`, `minSdk 29`).
 > The phone can run fully on-device, talk to an OpenAI-compatible HTTP server, or talk to an
 > OpenBot Gateway over WebSocket. This guide covers the two remote options. The Gateway itself is
 > a **protocol spec only** — no Gateway server ships with this repo yet (see
@@ -30,10 +30,10 @@ Set the shared base URL, then override per stage if a stage lives on a different
 |---|---|---|
 | OpenAI base URL | Base for all three stages, e.g. `https://<host>:<port>` (the app appends `/v1/...` unless the URL already ends in `/v1`) | — |
 | LLM model | Model name sent to chat completions | `gpt-4o-mini` |
-| System prompt | System message for the agent | "You are OpenBot Orbit, a concise, helpful home voice assistant…" |
+| System prompt | System message for the agent | "You are Reboot Assistant, a concise, helpful home voice assistant…" |
 | STT model | Model sent to transcriptions | `whisper-1` |
 | TTS model / voice | Model and voice sent to speech | `tts-1` / `alloy` |
-| Device ID | Identifier sent to the Gateway | `orbit-satellite` |
+| Device ID | Identifier sent to the Gateway | `reboot-assistant` |
 | Gateway WS URL | Full WebSocket URL, e.g. `wss://<host>.<tailnet>.ts.net:<port>/ws/satellite` | — |
 
 | Per-stage override (enable "per-stage overrides" first) | Stage choice (`Auto`, `Gateway WS`, `OpenAI HTTP`, `Wyoming TCP`, `On-Device`) | Base-URL override for that stage |
@@ -150,10 +150,10 @@ tailscale ping <host>.<tailnet>.ts.net
 
 ## 5. Importing configuration (QR / file / pasted config)
 
-> **Status:** first-run onboarding and config import are being implemented in M6 item 3 and are not in the app yet. Until they ship, enter these values manually in **Customize -> Hub & Voice**.
+> **Status:** first-run onboarding and config import are available in the app. Existing endpoints can also be edited in **Customize -> Hub & Voice**.
 
 First-run onboarding ("Connect your Gateway") imports one compact UTF-8 JSON format — the same
-format for a scanned QR code (JSON encoded directly), an imported config file (`.orbitconfig`
+format for a scanned QR code (JSON encoded directly), an imported config file (`.rebootconfig`
 or `.json`, picked via the system document picker — no storage permission), and pasted config
 text. Scanning, importing, or pasting **never auto-connects**: a successful parse opens a review
 screen showing each endpoint's role, normalized URL, and security status, where the bearer token
@@ -162,7 +162,7 @@ denying it leaves import/paste available and does not block setup.
 
 ```json
 {
-  "format": "openbot.orbit.pair",
+  "format": "reboot.assistant.pair",
   "version": 1,
   "name": "Home Gateway",
   "expiresAt": "2027-01-01T00:00:00Z",
@@ -177,7 +177,7 @@ denying it leaves import/paste available and does not block setup.
 
 | Field | Required | Rules |
 |---|---|---|
-| `format` | yes | Exact marker `openbot.orbit.pair` |
+| `format` | yes | Exact marker `reboot.assistant.pair` |
 | `version` | yes | Integer; only `1` is supported in M6 |
 | `endpoints` | yes | Array of 1–2 endpoints (below) |
 | `name` | no | Display name for the config |
@@ -221,8 +221,8 @@ correction. Raw QR/config contents, endpoint query secrets, and token values are
 
 | Condition | Message shown |
 |---|---|
-| Bad/unsupported QR contents | "This isn't a valid Orbit setup code. Scan another code or import a config file." |
-| Unsupported schema version | "This setup code uses an unsupported version. Ask for a version 1 Orbit config." |
+| Bad/unsupported QR contents | "This isn't a valid Reboot Assistant setup code. Scan another code or import a config file." |
+| Unsupported schema version | "This setup code uses an unsupported version. Ask for a version 1 Reboot Assistant config." |
 | Expired QR/config | "This setup code has expired. Ask for a current code or config." |
 | Cleartext policy rejection | "This unencrypted address isn't on a permitted local network. Use HTTPS/WSS or a loopback, private-LAN, link-local, ULA, or Tailscale address." |
 | Invalid URL | "Enter a valid absolute Gateway/API URL using the supported protocol." |

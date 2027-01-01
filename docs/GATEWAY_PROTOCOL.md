@@ -37,7 +37,7 @@ unknown keys, so servers may add fields freely.
   "seq": 42,
   "corr_id": "uuid",
   "ts": "2027-01-01T00:00:00Z",
-  "device_id": "orbit-satellite",
+  "device_id": "reboot-assistant",
   "type": "transcript",
   "payload": { }
 }
@@ -50,7 +50,7 @@ unknown keys, so servers may add fields freely.
 | `seq` | int64 | Sender-side monotonic sequence. Client increments per outbound frame; tracks the highest inbound `seq` as `last_seq` for resume. |
 | `corr_id` | string (UUID) | Correlates a multi-frame exchange (audio upload, transcript turn, push). Empty on `hello`. |
 | `ts` | string (ISO-8601) | Sender timestamp (`Instant.now()` format). Informational. |
-| `device_id` | string | Phone identity, e.g. `orbit-satellite` (configurable in Hub & Voice). |
+| `device_id` | string | Phone identity, e.g. `reboot-assistant` (configurable in Hub & Voice). |
 | `type` | string | Message type, §4–§5. Frames without a non-blank `type` are dropped. |
 | `payload` | object | Type-specific JSON object; treated as `{}` if absent or not an object. |
 

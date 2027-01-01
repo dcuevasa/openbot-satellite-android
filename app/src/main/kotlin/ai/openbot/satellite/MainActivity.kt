@@ -1196,9 +1196,9 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
                         TextControl(
                             key = "roomLabel",
                             title = "Default Hub Room Name",
-                            defaultValue = "ORBIT",
+                            defaultValue = "ASSISTANT",
                             placeholder = "Desk, Kitchen, Living...",
-                            quickPresets = listOf("ORBIT", "DESK HUB", "LIVING", "BEDROOM")
+                            quickPresets = listOf("ASSISTANT", "DESK HUB", "LIVING", "BEDROOM")
                         ),
                         ActionControl(
                             key = "test_offline_tts",
@@ -1390,7 +1390,7 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
     private fun requestHomeRole() {
         val roleIntent = kioskController.prepareHomeRoleRequestIntent()
         if (roleIntent == null) {
-            Toast.makeText(this, "OpenBot Orbit already holds Default Home.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Reboot Assistant already holds Default Home.", Toast.LENGTH_SHORT).show()
             pushFeedsToAmbientUi()
             return
         }
@@ -1491,7 +1491,7 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
         }.toTypedArray()
 
         AlertDialog.Builder(this)
-            .setTitle("OpenBot Orbit Admin")
+            .setTitle("Reboot Assistant Admin")
             .setItems(options) { _, which ->
                 when (options[which]) {
                     "Unlock & Exit Kiosk (Open Android Settings)" -> unlockAndOpenSettings()

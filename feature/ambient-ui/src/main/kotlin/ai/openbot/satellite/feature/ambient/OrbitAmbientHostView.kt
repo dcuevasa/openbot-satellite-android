@@ -286,7 +286,7 @@ class OrbitAmbientHostView(
             applyBackdropRecede(active = true)
         }
         assistantOverlay.onDemoTurnCompleted = { prompt, answer ->
-            lastAnswerFeed = LastAnswerFeed(prompt, answer, "Orbit Demo", System.currentTimeMillis())
+            lastAnswerFeed = LastAnswerFeed(prompt, answer, "Demo", System.currentTimeMillis())
             bindAllCardsRuntime()
             carousel.scrollToSlot(AmbientUiDefaults.SLOT_LAST_ANSWER, animate = true)
             scheduleLastAnswerAutoReturn()
@@ -969,10 +969,10 @@ class OrbitAmbientHostView(
             val showWake = "wake" in prefs.visibleTopRailItems
             wakePill.visibility = if (showWake) View.VISIBLE else View.GONE
             if (prefs.isMicMuted) {
-                wakePill.text = "Orbit • Muted"
+                wakePill.text = "Assistant • Muted"
                 wakePill.setTextColor(AmbientColors.STATE_CRITICAL)
             } else {
-                wakePill.text = "Orbit • “${prefs.activeWakePhrase}”"
+                wakePill.text = "Assistant • “${prefs.activeWakePhrase}”"
                 wakePill.setTextColor(AmbientColors.TEXT_SECONDARY)
             }
 

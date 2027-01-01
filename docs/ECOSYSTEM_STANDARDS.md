@@ -4,7 +4,7 @@ Checked: 2026-12-30.
 
 ## 1. Home Assistant Discovery & Voice Protocols
 
-| Standard | mDNS / Transport | Direction | Role in `OpenBot Orbit` | Status |
+| Standard | mDNS / Transport | Direction | Role in `Reboot Assistant` | Status |
 |---|---|---|---|---|
 | **OpenBot Gateway WebSocket** | `wss://<tailnet-host>/...` over Tailscale | Satellite <-> OpenBot host | **Primary out-of-the-box backend.** Standalone voice/agent execution, standalone widget feeds, push announcements, and remote visibility/control from OpenBot. | Planned (M4) |
 | **OpenAI-Compatible HTTP/SSE** | HTTPS `/v1/audio/transcriptions`, `/v1/chat/completions`, `/v1/audio/speech` | Satellite connects to any server | Zero-vendor-lock-in delegation to Ollama, vLLM, LocalAI, llama.cpp, or cloud APIs per pipeline stage. | Planned (M4) |
@@ -23,6 +23,6 @@ Checked: 2026-12-30.
 ### Inferences & Recommendation
 - **Do NOT try to turn the Android APK into a direct Matter device or Matter voice satellite.** There is no standard Matter voice-satellite device type covering wake-word/STT/TTS pipelines, and production attestation requires CSA Device Attestation Certificates (DAC/PAA) plus IPv6 multicast hardware hub prerequisites.
 - **What Google Home & SmartThings CAN realistically see (via Home Assistant):**
-  1. Register `OpenBot Orbit` in Home Assistant via **ESPHome Native API**.
+  1. Register `Reboot Assistant` in Home Assistant via **ESPHome Native API**.
   2. Expose selected companion entities—**screen on/off & brightness (as a Light/Switch), Do-Not-Disturb/Mute switch, announce trigger button/scene, battery level, and ambient sensors**—outward to Google Home and SmartThings through **`Matterbridge` (`matterbridge-hass`)** (recommended) or HA's SmartThings/Google Assistant integrations.
   3. **Voice streaming / full agent answers / custom OLED widgets** remain HA + OpenBot features; neither Google Home nor SmartThings will see the phone as a native Nest/Echo speaker replacement.

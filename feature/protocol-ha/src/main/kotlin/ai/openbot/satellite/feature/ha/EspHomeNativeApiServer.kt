@@ -158,13 +158,13 @@ class EspHomeNativeApiServer(
     private var acceptThread: Thread? = null
 
     @Volatile
-    private var nodeName: String = "openbot-orbit"
+    private var nodeName: String = "reboot-assistant"
 
     @Volatile
-    private var friendlyName: String = "OpenBot Orbit"
+    private var friendlyName: String = "Reboot Assistant"
 
     @Volatile
-    private var roomLabel: String = "ORBIT"
+    private var roomLabel: String = "ASSISTANT"
 
     @Volatile
     private var macAddress: String = "02:00:00:00:00:01"
@@ -202,9 +202,9 @@ class EspHomeNativeApiServer(
             null
         }
 
-        this.nodeName = nodeName.ifBlank { "openbot-orbit" }.take(31)
-        this.friendlyName = friendlyName.ifBlank { "OpenBot Orbit" }.take(120)
-        this.roomLabel = roomLabel.ifBlank { "ORBIT" }.take(120)
+        this.nodeName = nodeName.ifBlank { "reboot-assistant" }.take(31)
+        this.friendlyName = friendlyName.ifBlank { "Reboot Assistant" }.take(120)
+        this.roomLabel = roomLabel.ifBlank { "ASSISTANT" }.take(120)
         this.macAddress = macAddress.ifBlank { "02:00:00:00:00:01" }
         this.requireNoiseEncryption = requireNoiseEncryption
         this.noisePsk32 = pskBytes
@@ -411,7 +411,7 @@ class EspHomeNativeApiServer(
                         HelloResponse.newBuilder()
                             .setApiVersionMajor(1)
                             .setApiVersionMinor(10)
-                            .setServerInfo("OpenBot Orbit 0.1.0")
+                            .setServerInfo("Reboot Assistant 0.1.0")
                             .setName(nodeName)
                             .build()
                             .toByteArray()
@@ -432,8 +432,8 @@ class EspHomeNativeApiServer(
                             .setFriendlyName(friendlyName)
                             .setMacAddress(macAddress)
                             .setEsphomeVersion("2026.1.0")
-                            .setModel("OpenBot Orbit")
-                            .setManufacturer("OpenBot")
+                            .setModel("Reboot Assistant")
+                            .setManufacturer("Reboot Assistant")
                             .setSuggestedArea(roomLabel)
                             .setVoiceAssistantFeatureFlags(EspHomeMessageIds.VA_ALL_FEATURES)
                             .setApiEncryptionSupported(true)

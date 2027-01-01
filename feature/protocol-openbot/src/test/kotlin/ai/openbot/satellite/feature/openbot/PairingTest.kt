@@ -17,10 +17,10 @@ import java.time.Instant
 
 class PairingTest {
     private val now = Instant.parse("2027-01-01T00:00:00Z")
-    private val gateway = """{"kind":"gateway","url":"wss://orbit.example.ts.net/ws/satellite"}"""
+    private val gateway = """{"kind":"gateway","url":"wss://assistant.example.ts.net/ws/satellite"}"""
 
     private fun json(endpoints: String = gateway, extra: String = "", version: String = "1") =
-        """{"format":"openbot.orbit.pair","version":$version$extra,"endpoints":[$endpoints]}"""
+        """{"format":"reboot.assistant.pair","version":$version$extra,"endpoints":[$endpoints]}"""
 
     private fun parse(text: String) = PairingConfigParser.parse(text.toByteArray(), now = now)
 
@@ -28,10 +28,10 @@ class PairingTest {
 
     @Test
     fun acceptsVersion1AndStoresCanonicalUrls() {
-        val api = """{"kind":"api","url":"HTTPS://Orbit.Example.ts.net:443/base"}"""
+        val api = """{"kind":"api","url":"HTTPS://Assistant.Example.ts.net:443/base"}"""
         val config = (parse(json("$gateway,$api", ""","name":"Home","expiresAt":"2027-01-02T00:00:00Z"""")) as PairingResult.Valid).config
-        assertEquals("wss://orbit.example.ts.net/ws/satellite", config.gatewayUrl)
-        assertEquals("https://orbit.example.ts.net/base", config.apiUrl)
+        assertEquals("wss://assistant.example.ts.net/ws/satellite", config.gatewayUrl)
+        assertEquals("https://assistant.example.ts.net/base", config.apiUrl)
         assertEquals("2027-01-02T00:00:00Z", config.expiresAt.toString())
         assertFalse(config.cleartext)
         assertFalse(config.toString(), "example" in config.toString())
@@ -40,7 +40,7 @@ class PairingTest {
     @Test
     fun rejectsEachInvalidPayloadWithItsError() {
         val invalid = listOf(
-            "not json", "[]", "{}", json().replace("openbot.orbit.pair", "other"), json(version = "\"1\""),
+            "not json", "[]", "{}", json().replace("reboot.assistant.pair", "other"), json(version = "\"1\""),
             json(endpoints = ""), json(endpoints = "$gateway,$gateway"), json(endpoints = "$gateway,$gateway,$gateway"),
             json(endpoints = """{"kind":"api","url":"https://a.example"}"""),
             json(extra = ""","expiresAt":"tomorrow""""), json(extra = ""","expiresAt":"2027-02-01T00:00:00+01:00""""),
