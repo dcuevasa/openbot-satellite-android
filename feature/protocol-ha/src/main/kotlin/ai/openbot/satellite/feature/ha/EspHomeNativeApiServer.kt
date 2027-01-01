@@ -249,6 +249,10 @@ class EspHomeNativeApiServer(
             } catch (_: IOException) {
                 break
             }
+            if (connectedClients.size >= MAX_CLIENTS) {
+                runCatching { client.close() }
+                continue
+            }
             val session = ClientSession(client)
             connectedClients.add(session)
             clientPool.execute {
@@ -260,6 +264,10 @@ class EspHomeNativeApiServer(
                 }
             }
         }
+    }
+
+    private companion object {
+        const val MAX_CLIENTS = 4
     }
 
     private inner class ClientSession(private val socket: Socket) {

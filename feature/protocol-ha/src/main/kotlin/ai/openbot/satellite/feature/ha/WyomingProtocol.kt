@@ -25,6 +25,7 @@ import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -136,8 +137,8 @@ object WyomingWavHelper {
 object WyomingEventCodec {
     private val json = Json { ignoreUnknownKeys = true }
     private const val MAX_HEADER_BYTES = 16_384
-    private const val MAX_DATA_BYTES = 2 * 1024 * 1024
-    private const val MAX_PAYLOAD_BYTES = 16 * 1024 * 1024
+    private const val MAX_DATA_BYTES = 256 * 1024
+    private const val MAX_PAYLOAD_BYTES = 1024 * 1024
 
     fun encode(event: WyomingEvent): ByteArray {
         val dataBytes = if (event.data.isNotEmpty()) {
@@ -282,9 +283,18 @@ class WyomingSatelliteServer(
 
     fun isRunning(): Boolean = running.get() && boundPort != null
 
+    @Volatile
+    private var allowedClients: Set<InetAddress> = emptySet()
+
+    /**
+     * Wyoming has no authentication and Home Assistant cannot send a token, so only the
+     * listed peers may connect. An empty list is refused.
+     */
     @Synchronized
-    fun start(port: Int, friendlyName: String = "OpenBot Orbit") {
+    fun start(port: Int, allowedClients: Set<InetAddress>, friendlyName: String = "OpenBot Orbit") {
         stop()
+        require(allowedClients.isNotEmpty()) { "Wyoming needs at least one allowed client address." }
+        this.allowedClients = allowedClients
         this.friendlyName = friendlyName.ifBlank { "OpenBot Orbit" }
         val sock = ServerSocket()
         sock.reuseAddress = true
@@ -325,6 +335,11 @@ class WyomingSatelliteServer(
             } catch (_: IOException) {
                 break
             }
+            if (client.inetAddress !in allowedClients || sessions.size >= MAX_SESSIONS) {
+                logger("Wyoming connection refused.")
+                runCatching { client.close() }
+                continue
+            }
             val session = SatelliteSession(client)
             sessions.add(session)
             pool.execute {
@@ -336,6 +351,11 @@ class WyomingSatelliteServer(
                 }
             }
         }
+    }
+
+    private companion object {
+        const val MAX_SESSIONS = 4
+        const val MAX_INCOMING_AUDIO_BYTES = 8 * 1024 * 1024
     }
 
     private inner class SatelliteSession(private val socket: Socket) {
@@ -438,8 +458,9 @@ class WyomingSatelliteServer(
                 }
                 "audio-chunk" -> {
                     val bytes = event.payload
-                    if (bytes != null && bytes.isNotEmpty()) {
-                        incomingAudioStream?.write(bytes)
+                    val buffer = incomingAudioStream
+                    if (bytes != null && buffer != null && buffer.size() + bytes.size <= MAX_INCOMING_AUDIO_BYTES) {
+                        buffer.write(bytes)
                     }
                 }
                 "audio-stop" -> {

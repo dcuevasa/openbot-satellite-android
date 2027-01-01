@@ -21,6 +21,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.BufferedInputStream
+import java.net.InetAddress
 import java.net.Socket
 
 private val SAMPLES = shortArrayOf(1, -2, 300)
@@ -157,7 +158,7 @@ class WyomingLiveStreamTest {
                 }
             }
         )
-        server.start(0)
+        server.start(0, setOf(InetAddress.getByName("127.0.0.1")))
         try {
             assertNull(server.openVoiceStream("okay_nabu"))
             Socket("127.0.0.1", server.boundPort!!).use { socket ->

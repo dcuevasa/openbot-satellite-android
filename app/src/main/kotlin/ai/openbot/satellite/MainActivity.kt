@@ -854,6 +854,14 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
                             defaultValue = false,
                             visibilityRule = haEnabledRule
                         ),
+                        TextControl(
+                            key = HaSettingKeys.WYOMING_ALLOWED_CLIENTS,
+                            title = "Wyoming Allowed Clients",
+                            defaultValue = "",
+                            placeholder = "Blank = Home Assistant URL host",
+                            maxLength = 160,
+                            visibilityRule = haEnabledRule
+                        ),
                         ToggleControl(
                             key = HaSettingKeys.MDNS_ENABLED,
                             title = "mDNS Discovery Advertising",

@@ -11,6 +11,7 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import okhttp3.OkHttpClient
+import java.net.InetAddress
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
@@ -279,12 +280,16 @@ class HaProtocolCoordinator(
 
         // 2. Wyoming satellite server (optional TCP 10700)
         if (settings.wyomingSatelliteEnabled) {
+            // applySettings runs off the main thread, so resolving host names here is allowed.
+            val allowed = settings.wyomingAllowedHosts()
+                .flatMap { host -> runCatching { InetAddress.getAllByName(host).toList() }.getOrDefault(emptyList()) }
+                .toSet()
             runCatching {
-                wyomingServer.start(port = settings.wyomingSatellitePort, friendlyName = friendlyName)
+                wyomingServer.start(settings.wyomingSatellitePort, allowed, friendlyName)
                 statusParts.add("Wyoming:${wyomingServer.boundPort}")
             }.onFailure { err ->
                 logger("Wyoming server not started: ${err.javaClass.simpleName}")
-                statusParts.add("Wyoming error")
+                statusParts.add(if (allowed.isEmpty()) "Wyoming paused (no allowed HA host)" else "Wyoming error")
                 wyomingServer.stop()
             }
         } else {

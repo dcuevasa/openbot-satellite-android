@@ -44,6 +44,7 @@ dependencies {
     api(project(":core:contracts"))
     implementation("com.google.protobuf:protobuf-kotlin-lite:4.37.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.87")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.0")
     testImplementation("junit:junit:4.13.2")

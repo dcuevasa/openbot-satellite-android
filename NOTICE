@@ -52,8 +52,10 @@ Integrated in Milestone 5:
   WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED.
 - Protocol Buffers `protobuf-kotlin-lite:4.37.1` (BSD-3-Clause, Copyright Google)
 - OHF-Voice/wyoming protocol specification (MIT), independently implemented
-- Noise `NNpsk0`, X25519 (RFC 7748) and ChaCha20-Poly1305 (RFC 8439) are
-  independent implementations of the published specifications
+- Bouncy Castle `bcprov-jdk18on:1.87` (Bouncy Castle Licence, MIT-style,
+  Copyright (c) The Legion of the Bouncy Castle Inc.) for X25519 and
+  ChaCha20-Poly1305
+- Noise `NNpsk0` is an independent implementation of the published specification
 
 Planned / Pending Integrations:
 - k2-fsa/sherpa-onnx (Apache-2.0) — optional open-vocab keyword spotting, Silero VAD, local STT/TTS

@@ -24,6 +24,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.IOException
+import java.net.InetAddress
 import java.net.Socket
 
 private fun hex(s: String): ByteArray = s.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
@@ -198,7 +199,7 @@ class WyomingTest {
     @Test
     fun satelliteAnswersDescribeWithInfo() = runBlocking {
         val server = WyomingSatelliteServer()
-        server.start(0)
+        server.start(0, setOf(InetAddress.getByName("127.0.0.1")))
         try {
             val (ok, message) = WyomingEndpointProber.probe(WyomingHostPort("127.0.0.1", server.boundPort!!))
             assertTrue(message, ok)

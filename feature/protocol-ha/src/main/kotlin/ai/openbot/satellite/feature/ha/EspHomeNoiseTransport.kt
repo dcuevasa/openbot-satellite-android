@@ -1,11 +1,14 @@
 package ai.openbot.satellite.feature.ha
 
+import org.bouncycastle.crypto.InvalidCipherTextException
+import org.bouncycastle.crypto.params.AEADParameters
+import org.bouncycastle.crypto.params.KeyParameter
+import org.bouncycastle.math.ec.rfc7748.X25519
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
-import java.math.BigInteger
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
@@ -13,162 +16,48 @@ import java.security.SecureRandom
 import java.util.Base64
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
+import org.bouncycastle.crypto.modes.ChaCha20Poly1305 as BcChaCha20Poly1305
 
 /**
- * Clean-room RFC 7748 X25519 key agreement (`minSdk 29+` safe — avoids JCA X25519,
- * which is unavailable on Android 10 / API 29).
+ * X25519 (RFC 7748) backed by Bouncy Castle's constant-time implementation; JCA X25519
+ * is unavailable on Android 10 / API 29.
  */
 object Curve25519 {
-    private val P: BigInteger = BigInteger.ONE.shiftLeft(255).subtract(BigInteger.valueOf(19))
-    private val A24: BigInteger = BigInteger.valueOf(121665)
-    private val BASE_POINT: ByteArray = ByteArray(32).apply { this[0] = 9 }
-    private val P_MINUS_2: BigInteger = P.subtract(BigInteger.valueOf(2))
-
-    fun generatePrivateKey(random: SecureRandom = SecureRandom()): ByteArray {
-        val priv = ByteArray(32)
-        random.nextBytes(priv)
-        return clampScalar(priv)
-    }
+    fun generatePrivateKey(random: SecureRandom = SecureRandom()): ByteArray =
+        ByteArray(X25519.SCALAR_SIZE).also { X25519.generatePrivateKey(random, it) }
 
     fun publicFromPrivate(privateKey: ByteArray): ByteArray =
-        scalarMult(privateKey, BASE_POINT)
+        ByteArray(X25519.POINT_SIZE).also { X25519.generatePublicKey(privateKey, 0, it, 0) }
 
     fun computeSharedSecret(privateKey: ByteArray, peerPublicKey: ByteArray): ByteArray {
-        val shared = scalarMult(privateKey, peerPublicKey)
-        var acc = 0
-        for (b in shared) acc = acc or (b.toInt() and 0xFF)
-        if (acc == 0) {
+        require(privateKey.size == X25519.SCALAR_SIZE && peerPublicKey.size == X25519.POINT_SIZE) {
+            "X25519 inputs must be 32 bytes."
+        }
+        val shared = ByteArray(X25519.POINT_SIZE)
+        if (!X25519.calculateAgreement(privateKey, 0, peerPublicKey, 0, shared, 0)) {
             throw SecurityException("Rejected low-order X25519 shared secret.")
         }
         return shared
     }
-
-    internal fun clampScalar(input: ByteArray): ByteArray {
-        require(input.size == 32) { "X25519 scalar must be 32 bytes." }
-        val out = input.copyOf()
-        out[0] = (out[0].toInt() and 248).toByte()
-        out[31] = ((out[31].toInt() and 127) or 64).toByte()
-        return out
-    }
-
-    internal fun scalarMult(rawScalar: ByteArray, rawU: ByteArray): ByteArray {
-        require(rawScalar.size == 32 && rawU.size == 32) { "X25519 inputs must be 32 bytes." }
-        val k = clampScalar(rawScalar)
-        val uBytes = rawU.copyOf()
-        uBytes[31] = (uBytes[31].toInt() and 127).toByte()
-
-        val x1 = decodeLittleEndian(uBytes)
-        var x2 = BigInteger.ONE
-        var z2 = BigInteger.ZERO
-        var x3 = x1
-        var z3 = BigInteger.ONE
-        var swap = 0
-
-        for (t in 254 downTo 0) {
-            val kt = (k[t ushr 3].toInt() ushr (t and 7)) and 1
-            swap = swap xor kt
-            if (swap != 0) {
-                val tx = x2; x2 = x3; x3 = tx
-                val tz = z2; z2 = z3; z3 = tz
-            }
-            swap = kt
-
-            val a = modP(x2.add(z2))
-            val aa = modP(a.multiply(a))
-            val b = modP(x2.subtract(z2))
-            val bb = modP(b.multiply(b))
-            val e = modP(aa.subtract(bb))
-            val c = modP(x3.add(z3))
-            val d = modP(x3.subtract(z3))
-            val da = modP(d.multiply(a))
-            val cb = modP(c.multiply(b))
-            val daPlusCb = modP(da.add(cb))
-            val daMinusCb = modP(da.subtract(cb))
-            x3 = modP(daPlusCb.multiply(daPlusCb))
-            z3 = modP(x1.multiply(modP(daMinusCb.multiply(daMinusCb))))
-            x2 = modP(aa.multiply(bb))
-            z2 = modP(e.multiply(modP(aa.add(modP(A24.multiply(e))))))
-        }
-
-        if (swap != 0) {
-            val tx = x2; x2 = x3; x3 = tx
-            val tz = z2; z2 = z3; z3 = tz
-        }
-
-        val result = modP(x2.multiply(z2.modPow(P_MINUS_2, P)))
-        return encodeLittleEndian(result, 32)
-    }
-
-    private fun modP(v: BigInteger): BigInteger {
-        val r = v.mod(P)
-        return if (r.signum() < 0) r.add(P) else r
-    }
-
-    private fun decodeLittleEndian(bytes: ByteArray): BigInteger {
-        val be = ByteArray(bytes.size)
-        for (i in bytes.indices) be[bytes.size - 1 - i] = bytes[i]
-        return BigInteger(1, be)
-    }
-
-    private fun encodeLittleEndian(value: BigInteger, size: Int): ByteArray {
-        val be = value.toByteArray()
-        val out = ByteArray(size)
-        var i = 0
-        while (i < size && i < be.size) {
-            val b = be[be.size - 1 - i]
-            out[i] = b
-            i++
-        }
-        return out
-    }
 }
 
 /**
- * Clean-room RFC 8439 ChaCha20-Poly1305 AEAD (`minSdk 29+` safe).
+ * ChaCha20-Poly1305 AEAD (RFC 8439) backed by Bouncy Castle.
  */
 object ChaCha20Poly1305 {
     const val KEY_BYTES = 32
     const val NONCE_BYTES = 12
     const val TAG_BYTES = 16
 
-    private val POLY_P = BigInteger.ONE.shiftLeft(130).subtract(BigInteger.valueOf(5))
-    private val POLY_R_MASK = byteArrayOf(
-        0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0x0F,
-        0xFC.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0x0F,
-        0xFC.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0x0F,
-        0xFC.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0x0F
-    )
+    fun encrypt(key: ByteArray, nonce: ByteArray, aad: ByteArray, plaintext: ByteArray): ByteArray =
+        process(true, key, nonce, aad, plaintext)
 
-    fun encrypt(key: ByteArray, nonce: ByteArray, aad: ByteArray, plaintext: ByteArray): ByteArray {
-        require(key.size == KEY_BYTES) { "ChaCha20-Poly1305 key must be 32 bytes." }
-        require(nonce.size == NONCE_BYTES) { "ChaCha20-Poly1305 nonce must be 12 bytes." }
-
-        val polyKey = chacha20Block(key, 0, nonce).copyOf(32)
-        val ciphertext = chacha20Xor(key, 1, nonce, plaintext)
-        val tag = computeTag(polyKey, aad, ciphertext)
-        val out = ByteArray(ciphertext.size + TAG_BYTES)
-        System.arraycopy(ciphertext, 0, out, 0, ciphertext.size)
-        System.arraycopy(tag, 0, out, ciphertext.size, TAG_BYTES)
-        return out
-    }
-
-    fun decrypt(key: ByteArray, nonce: ByteArray, aad: ByteArray, ciphertextAndTag: ByteArray): ByteArray {
-        require(key.size == KEY_BYTES) { "ChaCha20-Poly1305 key must be 32 bytes." }
-        require(nonce.size == NONCE_BYTES) { "ChaCha20-Poly1305 nonce must be 12 bytes." }
-        if (ciphertextAndTag.size < TAG_BYTES) {
-            throw SecurityException("ChaCha20-Poly1305 ciphertext truncated.")
+    fun decrypt(key: ByteArray, nonce: ByteArray, aad: ByteArray, ciphertextAndTag: ByteArray): ByteArray =
+        try {
+            process(false, key, nonce, aad, ciphertextAndTag)
+        } catch (err: InvalidCipherTextException) {
+            throw SecurityException("ChaCha20-Poly1305 authentication failed.", err)
         }
-
-        val ctLen = ciphertextAndTag.size - TAG_BYTES
-        val ciphertext = ciphertextAndTag.copyOfRange(0, ctLen)
-        val receivedTag = ciphertextAndTag.copyOfRange(ctLen, ciphertextAndTag.size)
-        val polyKey = chacha20Block(key, 0, nonce).copyOf(32)
-        val expectedTag = computeTag(polyKey, aad, ciphertext)
-        if (!MessageDigest.isEqual(expectedTag, receivedTag)) {
-            throw SecurityException("ChaCha20-Poly1305 authentication tag mismatch.")
-        }
-        return chacha20Xor(key, 1, nonce, ciphertext)
-    }
 
     internal fun noiseNonce(counter: Long): ByteArray =
         ByteBuffer.allocate(NONCE_BYTES).order(ByteOrder.LITTLE_ENDIAN)
@@ -176,131 +65,21 @@ object ChaCha20Poly1305 {
             .putLong(counter)
             .array()
 
-    private fun chacha20Xor(key: ByteArray, initialCounter: Int, nonce: ByteArray, input: ByteArray): ByteArray {
-        val out = ByteArray(input.size)
-        var counter = initialCounter
-        var offset = 0
-        while (offset < input.size) {
-            val block = chacha20Block(key, counter, nonce)
-            val take = minOf(64, input.size - offset)
-            for (i in 0 until take) {
-                out[offset + i] = (input[offset + i].toInt() xor block[i].toInt()).toByte()
-            }
-            offset += take
-            counter++
-        }
-        return out
-    }
-
-    private fun chacha20Block(key: ByteArray, counter: Int, nonce: ByteArray): ByteArray {
-        val state = IntArray(16)
-        state[0] = 0x61707865
-        state[1] = 0x3320646e
-        state[2] = 0x79622d32
-        state[3] = 0x6b206574
-        for (i in 0 until 8) {
-            state[4 + i] = readLeInt(key, i * 4)
-        }
-        state[12] = counter
-        state[13] = readLeInt(nonce, 0)
-        state[14] = readLeInt(nonce, 4)
-        state[15] = readLeInt(nonce, 8)
-
-        val working = state.copyOf()
-        repeat(10) {
-            quarterRound(working, 0, 4, 8, 12)
-            quarterRound(working, 1, 5, 9, 13)
-            quarterRound(working, 2, 6, 10, 14)
-            quarterRound(working, 3, 7, 11, 15)
-            quarterRound(working, 0, 5, 10, 15)
-            quarterRound(working, 1, 6, 11, 12)
-            quarterRound(working, 2, 7, 8, 13)
-            quarterRound(working, 3, 4, 9, 14)
-        }
-
-        val out = ByteArray(64)
-        for (i in 0 until 16) {
-            writeLeInt(out, i * 4, working[i] + state[i])
-        }
-        return out
-    }
-
-    private fun quarterRound(s: IntArray, a: Int, b: Int, c: Int, d: Int) {
-        s[a] += s[b]; s[d] = (s[d] xor s[a]).rotateLeft(16)
-        s[c] += s[d]; s[b] = (s[b] xor s[c]).rotateLeft(12)
-        s[a] += s[b]; s[d] = (s[d] xor s[a]).rotateLeft(8)
-        s[c] += s[d]; s[b] = (s[b] xor s[c]).rotateLeft(7)
-    }
-
-    private fun computeTag(oneTimeKey: ByteArray, aad: ByteArray, ciphertext: ByteArray): ByteArray {
-        val rBytes = ByteArray(16)
-        for (i in 0 until 16) {
-            rBytes[i] = (oneTimeKey[i].toInt() and POLY_R_MASK[i].toInt()).toByte()
-        }
-        val r = decodeLeUnsigned(rBytes)
-        val s = decodeLeUnsigned(oneTimeKey.copyOfRange(16, 32))
-
-        val macData = ByteArrayOutputStream()
-        macData.write(aad)
-        pad16(macData, aad.size)
-        macData.write(ciphertext)
-        pad16(macData, ciphertext.size)
-        macData.write(le64(aad.size.toLong()))
-        macData.write(le64(ciphertext.size.toLong()))
-        val msg = macData.toByteArray()
-
-        var acc = BigInteger.ZERO
-        var pos = 0
-        while (pos < msg.size) {
-            val len = minOf(16, msg.size - pos)
-            val block = ByteArray(len + 1)
-            System.arraycopy(msg, pos, block, 0, len)
-            block[len] = 1
-            acc = acc.add(decodeLeUnsigned(block)).multiply(r).mod(POLY_P)
-            pos += len
-        }
-        val tagVal = acc.add(s)
-        return encodeLeTruncated(tagVal, TAG_BYTES)
-    }
-
-    private fun pad16(out: ByteArrayOutputStream, len: Int) {
-        val rem = len % 16
-        if (rem != 0) {
-            repeat(16 - rem) { out.write(0) }
-        }
-    }
-
-    private fun le64(v: Long): ByteArray =
-        ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(v).array()
-
-    private fun readLeInt(src: ByteArray, offset: Int): Int =
-        (src[offset].toInt() and 0xFF) or
-            ((src[offset + 1].toInt() and 0xFF) shl 8) or
-            ((src[offset + 2].toInt() and 0xFF) shl 16) or
-            ((src[offset + 3].toInt() and 0xFF) shl 24)
-
-    private fun writeLeInt(dst: ByteArray, offset: Int, value: Int) {
-        dst[offset] = (value and 0xFF).toByte()
-        dst[offset + 1] = ((value ushr 8) and 0xFF).toByte()
-        dst[offset + 2] = ((value ushr 16) and 0xFF).toByte()
-        dst[offset + 3] = ((value ushr 24) and 0xFF).toByte()
-    }
-
-    private fun decodeLeUnsigned(bytes: ByteArray): BigInteger {
-        val be = ByteArray(bytes.size)
-        for (i in bytes.indices) be[bytes.size - 1 - i] = bytes[i]
-        return BigInteger(1, be)
-    }
-
-    private fun encodeLeTruncated(value: BigInteger, size: Int): ByteArray {
-        val be = value.toByteArray()
-        val out = ByteArray(size)
-        var i = 0
-        while (i < size && i < be.size) {
-            out[i] = be[be.size - 1 - i]
-            i++
-        }
-        return out
+    private fun process(
+        encrypting: Boolean,
+        key: ByteArray,
+        nonce: ByteArray,
+        aad: ByteArray,
+        input: ByteArray
+    ): ByteArray {
+        require(key.size == KEY_BYTES) { "ChaCha20-Poly1305 key must be 32 bytes." }
+        require(nonce.size == NONCE_BYTES) { "ChaCha20-Poly1305 nonce must be 12 bytes." }
+        val cipher = BcChaCha20Poly1305()
+        cipher.init(encrypting, AEADParameters(KeyParameter(key), TAG_BYTES * 8, nonce, aad))
+        val out = ByteArray(cipher.getOutputSize(input.size))
+        var length = cipher.processBytes(input, 0, input.size, out, 0)
+        length += cipher.doFinal(out, length)
+        return if (length == out.size) out else out.copyOf(length)
     }
 }
 

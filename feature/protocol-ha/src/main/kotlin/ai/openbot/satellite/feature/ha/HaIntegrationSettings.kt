@@ -19,6 +19,7 @@ object HaSettingKeys {
     const val WYOMING_STT_ENDPOINT = "ha.wyomingSttEndpoint"
     const val WYOMING_TTS_ENDPOINT = "ha.wyomingTtsEndpoint"
     const val VOICE_STREAMING_ENABLED = "ha.voiceStreamingEnabled"
+    const val WYOMING_ALLOWED_CLIENTS = "ha.wyomingAllowedClients"
 }
 
 /**
@@ -47,7 +48,8 @@ data class HaIntegrationSettings(
     val mdnsEnabled: Boolean = true,
     val wyomingSttEndpoint: String = "",
     val wyomingTtsEndpoint: String = "",
-    val voiceStreamingEnabled: Boolean = false
+    val voiceStreamingEnabled: Boolean = false,
+    val wyomingAllowedClients: String = ""
 ) {
     override fun toString(): String =
         "HaIntegrationSettings(enabled=$enabled, wsConfigured=${wsUrl.isNotBlank()}, " +
@@ -56,6 +58,17 @@ data class HaIntegrationSettings(
             "wyomingSatelliteEnabled=$wyomingSatelliteEnabled, wyomingPort=$wyomingSatellitePort, " +
             "mdnsEnabled=$mdnsEnabled, wyomingSttConfigured=${wyomingSttEndpoint.isNotBlank()}, " +
             "wyomingTtsConfigured=${wyomingTtsEndpoint.isNotBlank()}, voiceStreaming=$voiceStreamingEnabled)"
+
+    /** Hosts allowed to reach the Wyoming satellite: the explicit list, else the HA URL host. */
+    fun wyomingAllowedHosts(): List<String> {
+        val explicit = wyomingAllowedClients.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        if (explicit.isNotEmpty()) return explicit
+        val url = wsUrl.trim()
+        if (url.isEmpty()) return emptyList()
+        val withScheme = if ("://" in url) url else "ws://$url"
+        val host = runCatching { java.net.URI(withScheme).host }.getOrNull()
+        return listOfNotNull(host?.trim('[', ']'))
+    }
 
     companion object {
         const val DEFAULT_ESPHOME_PORT = 6053
@@ -79,7 +92,8 @@ data class HaIntegrationSettings(
                 mdnsEnabled = map[HaSettingKeys.MDNS_ENABLED]?.toBooleanStrictOrNull() ?: true,
                 wyomingSttEndpoint = map[HaSettingKeys.WYOMING_STT_ENDPOINT]?.trim().orEmpty(),
                 wyomingTtsEndpoint = map[HaSettingKeys.WYOMING_TTS_ENDPOINT]?.trim().orEmpty(),
-                voiceStreamingEnabled = map[HaSettingKeys.VOICE_STREAMING_ENABLED]?.toBooleanStrictOrNull() ?: false
+                voiceStreamingEnabled = map[HaSettingKeys.VOICE_STREAMING_ENABLED]?.toBooleanStrictOrNull() ?: false,
+                wyomingAllowedClients = map[HaSettingKeys.WYOMING_ALLOWED_CLIENTS]?.trim().orEmpty()
             )
         }
     }
