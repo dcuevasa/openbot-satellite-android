@@ -22,6 +22,8 @@ android {
     namespace = "ai.openbot.satellite"
     compileSdk = 37
     buildToolsVersion = "37.0.0"
+    // Needed to strip native libraries; without it they ship with debug info and build paths.
+    ndkVersion = "27.1.12297006"
 
     defaultConfig {
         applicationId = "ai.openbot.satellite"

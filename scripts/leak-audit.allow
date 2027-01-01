@@ -1,0 +1,4 @@
+# path	accepted literal: the public GitHub owner of this repository
+NOTICE	dcuevasa
+docs/ARCHITECTURE.md	dcuevasa
+feature/protocol-ha/src/main/kotlin/ai/openbot/satellite/feature/ha/WyomingProtocol.kt	dcuevasa

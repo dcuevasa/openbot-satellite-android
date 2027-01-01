@@ -1,6 +1,12 @@
 cmake_minimum_required(VERSION 3.22.1)
 project("orbit_microfrontend")
 
+# Keep the build machine's paths out of the library (__FILE__ in assertions, debug info).
+add_compile_options(
+    "-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=orbit"
+    "-ffile-prefix-map=${CMAKE_BINARY_DIR}=obj"
+    "-ffile-prefix-map=${ANDROID_NDK}=ndk")
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
