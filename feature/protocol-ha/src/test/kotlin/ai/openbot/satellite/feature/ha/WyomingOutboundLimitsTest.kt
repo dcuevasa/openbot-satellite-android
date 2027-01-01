@@ -71,6 +71,31 @@ class WyomingOutboundLimitsTest {
     }
 
     @Test
+    fun ttsRequiresOneAudioStartBeforeAudio() {
+        withEndpoint("synthesize", { it.send(WyomingEvent("audio-chunk", payload = ByteArray(2))) }) { endpoint ->
+            assertTrue(failsWithin(5_000) { tts(endpoint) }.contains("before audio-start"))
+        }
+        withEndpoint("synthesize", {
+            it.send(audioStart(16_000))
+            it.send(audioStart(16_000))
+        }) { endpoint ->
+            assertTrue(failsWithin(5_000) { tts(endpoint) }.contains("second audio-start"))
+        }
+    }
+
+    @Test
+    fun deadlineCoversNameResolution() {
+        val message = failsWithin(3_000) {
+            WyomingOutbound.use(
+                WyomingHostPort("slow.invalid", 10_300),
+                deadlineMs = 300,
+                resolve = { Thread.sleep(10_000); InetAddress.getByName("127.0.0.1") }
+            ) { _, _ -> }
+        }
+        assertTrue(message, message.contains("deadline"))
+    }
+
+    @Test
     fun ttsAbortsAtTheCumulativeCap() = withEndpoint("synthesize", { out ->
         out.send(audioStart(48_000))
         val chunk = WyomingEvent("audio-chunk", payload = ByteArray(1024 * 1024))

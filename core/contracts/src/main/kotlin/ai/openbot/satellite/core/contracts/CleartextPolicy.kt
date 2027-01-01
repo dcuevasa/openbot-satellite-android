@@ -4,7 +4,7 @@ import java.net.InetAddress
 
 /**
  * Where `ws://` and `http://` are acceptable: hosts whose every address is loopback, RFC1918,
- * link-local, IPv6 ULA or Tailscale. Everything else needs TLS. See docs/ARCHITECTURE.md.
+ * link-local, IPv6 ULA or shared/CGNAT & Tailscale. Everything else needs TLS. See docs/ARCHITECTURE.md.
  */
 object CleartextPolicy {
     const val WARNING = "Unencrypted (LAN/Tailscale)"

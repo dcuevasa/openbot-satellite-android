@@ -33,6 +33,11 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
@@ -731,11 +736,36 @@ internal object WyomingOutbound {
         Thread(r, "orbit-wyoming-watchdog").apply { isDaemon = true }
     }
 
+    // Name resolution cannot be interrupted, so it runs on a small bounded pool we can stop waiting for.
+    private val resolver = ThreadPoolExecutor(0, 4, 30, TimeUnit.SECONDS, SynchronousQueue()) { r ->
+        Thread(r, "orbit-wyoming-dns").apply { isDaemon = true }
+    }
+
+    private fun resolveWithin(host: String, timeoutMs: Long, resolve: (String) -> InetAddress): InetAddress {
+        val lookup = try {
+            resolver.submit<InetAddress> { resolve(host) }
+        } catch (err: RejectedExecutionException) {
+            throw IOException("Too many Wyoming host lookups are still pending.", err)
+        }
+        return try {
+            lookup.get(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (err: TimeoutException) {
+            lookup.cancel(true)
+            throw IOException("Wyoming operation exceeded its deadline.", err)
+        } catch (err: ExecutionException) {
+            throw IOException("Cannot resolve the Wyoming host.", err)
+        }
+    }
+
     fun <T> use(
         endpoint: WyomingHostPort,
         deadlineMs: Long,
+        resolve: (String) -> InetAddress = InetAddress::getByName,
         block: (InputStream, OutputStream) -> T
     ): T {
+        val started = System.nanoTime()
+        val address = resolveWithin(endpoint.host, deadlineMs, resolve)
+        val remainingMs = (deadlineMs - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)).coerceAtLeast(1L)
         val socket = Socket()
         val expired = AtomicBoolean(false)
         val timer = watchdog.schedule(
@@ -743,11 +773,11 @@ internal object WyomingOutbound {
                 expired.set(true)
                 runCatching { socket.close() }
             },
-            deadlineMs,
+            remainingMs,
             TimeUnit.MILLISECONDS
         )
         try {
-            socket.connect(InetSocketAddress(endpoint.host, endpoint.port), minOf(5_000L, deadlineMs).toInt())
+            socket.connect(InetSocketAddress(address, endpoint.port), minOf(5_000L, remainingMs).toInt())
             socket.soTimeout = deadlineMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
             val result = block(BufferedInputStream(socket.getInputStream()), BufferedOutputStream(socket.getOutputStream()))
             if (expired.get()) throw IOException("Wyoming operation exceeded its deadline.")
@@ -827,7 +857,7 @@ class WyomingSttClient(
                 repeat(WyomingOutbound.MAX_REPLY_EVENTS) {
                     val ev = WyomingEventCodec.readEvent(input)
                         ?: throw IOException("Wyoming STT closed before transcript.")
-                    received += (ev.payload?.size ?: 0) + ev.data.toString().length
+                    received += (ev.payload?.size ?: 0) + ev.data.toString().toByteArray(Charsets.UTF_8).size
                     if (received > WyomingOutbound.MAX_AUDIO_BYTES) throw IOException("Wyoming STT reply too large.")
                     if (ev.type == "transcript") {
                         val text = ev.data["text"]?.jsonPrimitive?.content.orEmpty()
@@ -861,18 +891,19 @@ class WyomingTtsClient(
                 }
                 WyomingEventCodec.writeEvent(out, WyomingEvent("synthesize", data = data))
 
-                var format = WyomingAudioFormat(22_050, 1)
+                var format: WyomingAudioFormat? = null
                 val pcmOut = ByteArrayOutputStream()
                 while (true) {
                     val ev = WyomingEventCodec.readEvent(input) ?: break
                     when (ev.type) {
                         "audio-start" -> {
-                            if (pcmOut.size() > 0) throw IOException("Wyoming TTS changed format mid-stream.")
+                            if (format != null) throw IOException("Wyoming TTS sent a second audio-start.")
                             format = WyomingAudioFormat.from(ev)
                                 ?: throw IOException("Unsupported Wyoming TTS audio format.")
                         }
                         "audio-chunk" -> ev.payload?.let {
-                            if (pcmOut.size() + it.size > format.maxBytes) {
+                            val limit = format?.maxBytes ?: throw IOException("Wyoming TTS audio before audio-start.")
+                            if (pcmOut.size() + it.size > limit) {
                                 throw IOException("Wyoming TTS audio exceeded its limit.")
                             }
                             pcmOut.write(it)
@@ -881,8 +912,9 @@ class WyomingTtsClient(
                     }
                 }
                 val pcm = pcmOut.toByteArray()
-                if (pcm.isEmpty()) ByteArray(0)
-                else WyomingWavHelper.encodePcm16MonoWav(pcm, format.rateHz, format.channels)
+                val declared = format
+                if (pcm.isEmpty() || declared == null) ByteArray(0)
+                else WyomingWavHelper.encodePcm16MonoWav(pcm, declared.rateHz, declared.channels)
             }
         }
 }
