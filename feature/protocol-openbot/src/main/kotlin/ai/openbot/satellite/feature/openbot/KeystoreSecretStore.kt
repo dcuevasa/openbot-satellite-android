@@ -20,6 +20,7 @@ object SecretKeys {
     const val TTS_API_KEY = "secret.ttsApiKey"
     const val HA_ACCESS_TOKEN = "secret.haAccessToken"
     const val HA_NOISE_PSK = "secret.haNoisePsk"
+    const val HA_WYOMING_TOKEN = "secret.haWyomingToken"
 
     val ALL: Set<String> = setOf(
         GATEWAY_TOKEN,
@@ -28,7 +29,8 @@ object SecretKeys {
         LLM_API_KEY,
         TTS_API_KEY,
         HA_ACCESS_TOKEN,
-        HA_NOISE_PSK
+        HA_NOISE_PSK,
+        HA_WYOMING_TOKEN
     )
 }
 

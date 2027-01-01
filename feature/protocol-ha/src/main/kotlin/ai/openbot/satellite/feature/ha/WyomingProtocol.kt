@@ -31,8 +31,11 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.security.MessageDigest
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
@@ -264,9 +267,19 @@ class WyomingSatelliteServer(
 ) {
     private val running = AtomicBoolean(false)
     private val sessions = CopyOnWriteArraySet<SatelliteSession>()
-    private val pool = Executors.newCachedThreadPool { r ->
+    private val pool = Executors.newFixedThreadPool(MAX_SESSIONS) { r ->
         Thread(r, "orbit-wyoming-client").apply { isDaemon = true }
     }
+    private val deadlines = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "orbit-wyoming-deadline").apply { isDaemon = true }
+    }
+    private val slots = Semaphore(MAX_SESSIONS)
+
+    @Volatile
+    private var pinnedSession: SatelliteSession? = null
+
+    @Volatile
+    private var authToken: String? = null
 
     @Volatile
     private var serverSocket: ServerSocket? = null
@@ -287,18 +300,30 @@ class WyomingSatelliteServer(
     private var allowedClients: Set<InetAddress> = emptySet()
 
     /**
-     * Wyoming has no authentication and Home Assistant cannot send a token, so only the
-     * listed peers may connect. An empty list is refused.
+     * Wyoming has no authentication and is unencrypted, so the server binds to loopback or a
+     * VPN address, accepts only listed peers and pins the first one that runs the satellite.
+     * With [authToken], a peer must first send `auth` with that token; stock Home Assistant
+     * cannot, so it is for clients or proxies that can.
      */
     @Synchronized
-    fun start(port: Int, allowedClients: Set<InetAddress>, friendlyName: String = "OpenBot Orbit") {
+    fun start(
+        port: Int,
+        allowedClients: Set<InetAddress>,
+        friendlyName: String = "OpenBot Orbit",
+        bindAddress: InetAddress = InetAddress.getByName("127.0.0.1"),
+        authToken: String? = null
+    ) {
         stop()
+        require(bindAddress.isLoopbackAddress || HaNetworkPolicy.isTailscaleRange(bindAddress)) {
+            "Wyoming binds only to loopback or VPN addresses."
+        }
+        this.authToken = authToken?.takeIf { it.isNotBlank() }
         require(allowedClients.isNotEmpty()) { "Wyoming needs at least one allowed client address." }
         this.allowedClients = allowedClients
         this.friendlyName = friendlyName.ifBlank { "OpenBot Orbit" }
         val sock = ServerSocket()
         sock.reuseAddress = true
-        sock.bind(InetSocketAddress(port))
+        sock.bind(InetSocketAddress(bindAddress, port), MAX_SESSIONS)
         serverSocket = sock
         boundPort = sock.localPort
         running.set(true)
@@ -326,7 +351,7 @@ class WyomingSatelliteServer(
 
     /** Starts a live utterance on a running Home Assistant satellite session, or returns null. */
     fun openVoiceStream(wakeWordName: String, replyTimeoutMs: Long = 20_000L): LiveVoiceStream? =
-        sessions.firstOrNull { it.isSatelliteActive }?.openVoiceStream(wakeWordName, replyTimeoutMs)
+        pinnedSession?.takeIf { it.isSatelliteActive }?.openVoiceStream(wakeWordName, replyTimeoutMs)
 
     private fun acceptLoop(sock: ServerSocket) {
         while (running.get() && !sock.isClosed) {
@@ -335,7 +360,7 @@ class WyomingSatelliteServer(
             } catch (_: IOException) {
                 break
             }
-            if (client.inetAddress !in allowedClients || sessions.size >= MAX_SESSIONS) {
+            if (client.inetAddress !in allowedClients || !slots.tryAcquire()) {
                 logger("Wyoming connection refused.")
                 runCatching { client.close() }
                 continue
@@ -348,6 +373,7 @@ class WyomingSatelliteServer(
                 } finally {
                     session.closeQuietly()
                     sessions.remove(session)
+                    slots.release()
                 }
             }
         }
@@ -355,7 +381,10 @@ class WyomingSatelliteServer(
 
     private companion object {
         const val MAX_SESSIONS = 4
-        const val MAX_INCOMING_AUDIO_BYTES = 8 * 1024 * 1024
+        const val HANDSHAKE_DEADLINE_MS = 10_000L
+        const val IDLE_TIMEOUT_MS = 120_000
+        const val MAX_EVENTS_PER_SECOND = 1_000
+        const val MAX_BYTES_PER_SECOND = 8 * 1024 * 1024
     }
 
     private inner class SatelliteSession(private val socket: Socket) {
@@ -370,6 +399,14 @@ class WyomingSatelliteServer(
         private var incomingAudioStream: ByteArrayOutputStream? = null
         private var incomingRate: Int = 22_050
         private var incomingChannels: Int = 1
+        private var incomingLimit: Int = 0
+
+        @Volatile
+        private var established = false
+        private var authenticated = false
+        private var windowStartMs = 0L
+        private var windowEvents = 0
+        private var windowBytes = 0
 
         @Volatile
         private var activeTurn: WyomingVoiceStream? = null
@@ -385,8 +422,16 @@ class WyomingSatelliteServer(
         fun serve() {
             try {
                 socket.tcpNoDelay = true
+                socket.soTimeout = IDLE_TIMEOUT_MS
+                deadlines.schedule({ if (!established) closeQuietly() }, HANDSHAKE_DEADLINE_MS, TimeUnit.MILLISECONDS)
                 while (running.get() && !socket.isClosed) {
                     val event = WyomingEventCodec.readEvent(input) ?: break
+                    if (!withinRate(event)) {
+                        logger("Wyoming session exceeded its rate limit.")
+                        break
+                    }
+                    if (!authorize(event)) break
+                    established = true
                     handleEvent(event)
                 }
             } catch (_: EOFException) {
@@ -397,11 +442,33 @@ class WyomingSatelliteServer(
                 }
             } finally {
                 activeTurn?.complete("Home Assistant disconnected")
+                if (pinnedSession === this) pinnedSession = null
                 if (isSatelliteActive) {
                     isSatelliteActive = false
                     delegate.onSatelliteRunStateChanged(false)
                 }
             }
+        }
+
+        private fun withinRate(event: WyomingEvent): Boolean {
+            val now = System.currentTimeMillis()
+            if (now - windowStartMs >= 1_000L) {
+                windowStartMs = now
+                windowEvents = 0
+                windowBytes = 0
+            }
+            windowEvents++
+            windowBytes += event.payload?.size ?: 0
+            return windowEvents <= MAX_EVENTS_PER_SECOND && windowBytes <= MAX_BYTES_PER_SECOND
+        }
+
+        private fun authorize(event: WyomingEvent): Boolean {
+            val expected = authToken ?: return true
+            if (authenticated) return true
+            if (event.type != "auth") return false
+            val given = (event.data["token"] as? JsonPrimitive)?.content.orEmpty()
+            authenticated = MessageDigest.isEqual(expected.toByteArray(), given.toByteArray())
+            return authenticated
         }
 
         private fun handleTurnEvent(turn: WyomingVoiceStream, event: WyomingEvent): Boolean {
@@ -410,8 +477,13 @@ class WyomingSatelliteServer(
                 "transcript" -> turn.transcript = text
                 "synthesize" -> turn.replyText = text
                 "audio-start" -> {
-                    turn.replyRateHz = event.data["rate"]?.jsonPrimitive?.intOrNull ?: 22_050
-                    turn.replyChannels = event.data["channels"]?.jsonPrimitive?.intOrNull ?: 1
+                    val format = WyomingAudioFormat.from(event)
+                    if (format == null) {
+                        turn.complete("Unsupported reply audio format")
+                        return true
+                    }
+                    turn.replyRateHz = format.rateHz
+                    turn.replyChannels = format.channels
                 }
                 "audio-chunk" -> event.payload?.let { turn.appendReplyAudio(it) }
                 "audio-stop", "error" -> Unit
@@ -424,6 +496,21 @@ class WyomingSatelliteServer(
         }
 
         private fun handleEvent(event: WyomingEvent) {
+            if (event.type == "ping") {
+                write(WyomingEvent("pong", event.data))
+                return
+            }
+            if (event.type == "run-satellite") {
+                synchronized(sessions) {
+                    if (pinnedSession != null && pinnedSession !== this) {
+                        closeQuietly()
+                        return
+                    }
+                    pinnedSession = this
+                }
+            } else if (event.type != "describe" && event.type != "auth" && pinnedSession !== this) {
+                return
+            }
             val turn = activeTurn
             if (turn != null && handleTurnEvent(turn, event)) return
             when (event.type) {
@@ -452,14 +539,16 @@ class WyomingSatelliteServer(
                     }
                 }
                 "audio-start" -> {
-                    incomingRate = event.data["rate"]?.jsonPrimitive?.intOrNull ?: 22_050
-                    incomingChannels = event.data["channels"]?.jsonPrimitive?.intOrNull ?: 1
-                    incomingAudioStream = ByteArrayOutputStream()
+                    val format = WyomingAudioFormat.from(event)
+                    incomingRate = format?.rateHz ?: 22_050
+                    incomingChannels = format?.channels ?: 1
+                    incomingLimit = format?.maxBytes ?: 0
+                    incomingAudioStream = format?.let { ByteArrayOutputStream() }
                 }
                 "audio-chunk" -> {
                     val bytes = event.payload
                     val buffer = incomingAudioStream
-                    if (bytes != null && buffer != null && buffer.size() + bytes.size <= MAX_INCOMING_AUDIO_BYTES) {
+                    if (bytes != null && buffer != null && buffer.size() + bytes.size <= incomingLimit) {
                         buffer.write(bytes)
                     }
                 }
@@ -611,6 +700,20 @@ class WyomingSatelliteServer(
 
         fun closeQuietly() {
             runCatching { socket.close() }
+        }
+    }
+}
+
+/** Reply audio format a peer may declare: 16-bit PCM, 8-48 kHz, mono or stereo, at most 120 s. */
+internal data class WyomingAudioFormat(val rateHz: Int, val channels: Int) {
+    val maxBytes: Int get() = minOf(8 * 1024 * 1024, rateHz * channels * 2 * 120)
+
+    companion object {
+        fun from(event: WyomingEvent): WyomingAudioFormat? {
+            fun int(name: String, fallback: Int) =
+                event.data[name]?.let { (it as? JsonPrimitive)?.intOrNull ?: -1 } ?: fallback
+            val format = WyomingAudioFormat(int("rate", 22_050), int("channels", 1))
+            return format.takeIf { it.rateHz in 8_000..48_000 && it.channels in 1..2 && int("width", 2) == 2 }
         }
     }
 }

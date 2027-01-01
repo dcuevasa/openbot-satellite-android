@@ -53,7 +53,6 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
@@ -304,7 +303,8 @@ class HybridVoiceOrchestrator(
 
     fun saveSecret(key: String, rawValue: String?, prefs: AmbientUiPreferences) {
         secretVault.putSecret(key, rawValue)
-        if (key == SecretKeys.HA_ACCESS_TOKEN || key == SecretKeys.HA_NOISE_PSK) {
+        if (key == SecretKeys.HA_ACCESS_TOKEN || key == SecretKeys.HA_NOISE_PSK ||
+            key == SecretKeys.HA_WYOMING_TOKEN) {
             scope.launch {
                 val nextHa = HaIntegrationSettings.fromModuleSettings(prefs.moduleSettings)
                 currentHaSettings = nextHa
@@ -441,11 +441,9 @@ class HybridVoiceOrchestrator(
     }
 
     private fun fetchHaClip(url: String): DecodedPcmClip? = runCatching {
-        httpClient.newCall(Request.Builder().url(url).get().build()).execute().use { resp ->
-            if (!resp.isSuccessful) null
-            else PcmWavCodec.decodeWavOrPcm(resp.body?.bytes() ?: ByteArray(0), defaultSampleRateHz = 16_000)
-                .takeIf { it.pcm16Le.isNotEmpty() }
-        }
+        haCoordinator.fetchMedia(url)
+            ?.let { PcmWavCodec.decodeWavOrPcm(it, defaultSampleRateHz = 16_000) }
+            ?.takeIf { it.pcm16Le.isNotEmpty() }
     }.getOrNull()
 
     override fun onUtteranceCaptured(
@@ -624,21 +622,14 @@ class HybridVoiceOrchestrator(
     ) {
         scope.launch {
             val speaker: ((onDone: () -> Unit) -> Unit)? = when {
-                !announcement.mediaUrl.isNullOrBlank() -> runCatching {
-                    httpClient.newCall(Request.Builder().url(announcement.mediaUrl!!).get().build()).execute().use { resp ->
-                        if (!resp.isSuccessful) null
-                        else {
-                            val raw = resp.body?.bytes() ?: ByteArray(0)
-                            val clip = PcmWavCodec.decodeWavOrPcm(raw, defaultSampleRateHz = 16_000)
-                            if (clip.pcm16Le.isEmpty()) null else { onDone: () -> Unit ->
-                                remoteAudioPlayer.playAsync(clip) {
-                                    onDone()
-                                    onFinished(true)
-                                }
-                            }
+                !announcement.mediaUrl.isNullOrBlank() -> fetchHaClip(announcement.mediaUrl!!)?.let { clip ->
+                    { onDone: () -> Unit ->
+                        remoteAudioPlayer.playAsync(clip) {
+                            onDone()
+                            onFinished(true)
                         }
                     }
-                }.getOrNull()
+                }
                 else -> buildRemoteTtsSpeakerOrNull(currentRouting, announcement.text)
             }
             val displayText = announcement.text.ifBlank { "Home Assistant media playback" }

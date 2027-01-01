@@ -251,7 +251,7 @@ class HaWebSocketTest {
         val http = OkHttpClient()
         val client = HaWebSocketClient(http, { token })
         try {
-            client.connect(server.url("/").toString())
+            client.connect(server.url("/").toString(), allowInsecureLocal = true)
             block(client)
         } finally {
             client.disconnect()
@@ -288,7 +288,7 @@ class HaWebSocketTest {
     @Test
     fun urlNormalization() {
         assertEquals("wss://ha.example/api/websocket", HaWebSocketClient.normalizeWebSocketUrl("https://ha.example/"))
-        assertEquals("ws://ha:8123/api/websocket", HaWebSocketClient.normalizeWebSocketUrl("ha:8123"))
+        assertEquals("wss://ha:8123/api/websocket", HaWebSocketClient.normalizeWebSocketUrl("ha:8123"))
         assertNull(HaWebSocketClient.normalizeWebSocketUrl("  "))
     }
 }

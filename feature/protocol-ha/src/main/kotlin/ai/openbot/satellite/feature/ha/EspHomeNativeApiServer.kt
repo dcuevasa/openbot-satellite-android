@@ -136,11 +136,19 @@ class EspHomeNativeApiServer(
     private val delegate: EspHomeSatelliteDelegate = object : EspHomeSatelliteDelegate {},
     private val logger: (String) -> Unit = {}
 ) {
+    private companion object {
+        const val MAX_CLIENTS = 4
+        const val HANDSHAKE_DEADLINE_MS = 10_000L
+    }
+
     private val running = AtomicBoolean(false)
     private val connectedClients = CopyOnWriteArraySet<ClientSession>()
     private val activeVoiceClientCount = AtomicInteger(0)
-    private val clientPool = Executors.newCachedThreadPool { r ->
+    private val clientPool = Executors.newFixedThreadPool(MAX_CLIENTS) { r ->
         Thread(r, "orbit-esphome-client").apply { isDaemon = true }
+    }
+    private val deadlines = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "orbit-esphome-deadline").apply { isDaemon = true }
     }
 
     @Volatile
@@ -266,10 +274,6 @@ class EspHomeNativeApiServer(
         }
     }
 
-    private companion object {
-        const val MAX_CLIENTS = 4
-    }
-
     private inner class ClientSession(private val socket: Socket) {
         private val input = BufferedInputStream(socket.getInputStream())
         private val output = BufferedOutputStream(socket.getOutputStream())
@@ -277,6 +281,9 @@ class EspHomeNativeApiServer(
 
         @Volatile
         private var useNoise = false
+
+        @Volatile
+        private var established = false
 
         @Volatile
         private var encryptCipher: NoiseCipherState? = null
@@ -298,6 +305,7 @@ class EspHomeNativeApiServer(
             try {
                 socket.tcpNoDelay = true
                 socket.soTimeout = 120_000
+                deadlines.schedule({ if (!established) closeQuietly() }, HANDSHAKE_DEADLINE_MS, TimeUnit.MILLISECONDS)
 
                 // First byte decides Noise (0x01) vs plaintext (0x00).
                 val firstByte = input.read()
@@ -309,8 +317,8 @@ class EspHomeNativeApiServer(
                         useNoise = true
                     }
                     EspHomeFrameCodec.PREAMBLE_PLAINTEXT -> {
-                        if (requireNoiseEncryption) {
-                            logger("Rejected plaintext ESPHome client (Noise PSK required).")
+                        if (requireNoiseEncryption || !HaNetworkPolicy.isTrustedPath(socket.inetAddress)) {
+                            logger("Rejected plaintext ESPHome client.")
                             return
                         }
                         useNoise = false
@@ -323,6 +331,7 @@ class EspHomeNativeApiServer(
                     }
                 }
 
+                established = true
                 while (running.get() && !socket.isClosed) {
                     val packet = if (useNoise) {
                         val indicator = input.read()

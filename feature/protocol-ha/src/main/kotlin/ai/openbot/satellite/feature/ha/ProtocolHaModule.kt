@@ -227,6 +227,15 @@ class HaProtocolCoordinator(
     fun hasEspHomeVoiceSubscriber(): Boolean = currentSettings.enabled && espHomeServer.hasVoiceSubscriber()
     fun currentEntities(): Map<String, HaEntityTileState> = haWsClient.currentEntities()
 
+    private val mediaFetcher = HaMediaFetcher(baseHttpClient)
+
+    /** Bounded WAV from the configured Home Assistant origin, or null. Blocking. */
+    fun fetchMedia(url: String): ByteArray? {
+        val settings = currentSettings
+        if (!settings.enabled) return null
+        return mediaFetcher.fetch(url, settings.wsUrl, settings.allowInsecureLocal)
+    }
+
     /** Live mic streaming: ESPHome first, then Wyoming. Null keeps the turn on the normal path. */
     fun openLiveVoiceStream(wakeWordPhrase: String): LiveVoiceStream? {
         if (!currentSettings.enabled || !currentSettings.voiceStreamingEnabled) return null
@@ -285,7 +294,13 @@ class HaProtocolCoordinator(
                 .flatMap { host -> runCatching { InetAddress.getAllByName(host).toList() }.getOrDefault(emptyList()) }
                 .toSet()
             runCatching {
-                wyomingServer.start(settings.wyomingSatellitePort, allowed, friendlyName)
+                wyomingServer.start(
+                    port = settings.wyomingSatellitePort,
+                    allowedClients = allowed,
+                    friendlyName = friendlyName,
+                    bindAddress = HaNetworkPolicy.vpnAddress() ?: InetAddress.getByName("127.0.0.1"),
+                    authToken = secretGetter(HaSecretKeys.HA_WYOMING_TOKEN)
+                )
                 statusParts.add("Wyoming:${wyomingServer.boundPort}")
             }.onFailure { err ->
                 logger("Wyoming server not started: ${err.javaClass.simpleName}")
@@ -321,22 +336,12 @@ class HaProtocolCoordinator(
                     )
                 )
             }
-            wyomingServer.boundPort?.let { port ->
-                discoveryPublisher.startAdvertising(
-                    HaDiscoveryAdvertisement(
-                        nodeName = nodeName,
-                        friendlyName = friendlyName,
-                        serviceType = HaDiscoveryServiceType.WYOMING,
-                        port = port,
-                        macAddressPlaceholder = macAddress
-                    )
-                )
-            }
         }
+
 
         // 4. HA WebSocket API client
         if (settings.wsUrl.isNotBlank()) {
-            haWsClient.connect(settings.wsUrl)
+            haWsClient.connect(settings.wsUrl, settings.allowInsecureLocal)
         } else {
             haWsClient.disconnect(HaIntegrationLinkState.READY_UNCONFIGURED, statusParts.joinToString(" • ").ifBlank { "HA WS unset" })
         }
@@ -387,7 +392,8 @@ class HaProtocolCoordinator(
                 httpClient = baseHttpClient,
                 rawUrl = s.wsUrl,
                 accessToken = secretGetter(HaSecretKeys.HA_ACCESS_TOKEN),
-                knownSecrets = knownSecretsProvider()
+                knownSecrets = knownSecretsProvider(),
+                allowInsecureLocal = s.allowInsecureLocal
             )
             details.add(msg)
             if (!ok) allOk = false

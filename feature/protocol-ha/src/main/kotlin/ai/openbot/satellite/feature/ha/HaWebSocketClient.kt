@@ -64,6 +64,9 @@ class HaWebSocketClient(
     private var activeWsUrl: String? = null
 
     @Volatile
+    private var insecureLocal: Boolean = false
+
+    @Volatile
     private var activeSocket: WebSocket? = null
 
     @Volatile
@@ -81,10 +84,14 @@ class HaWebSocketClient(
 
     fun currentEntities(): Map<String, HaEntityTileState> = entities.toMap()
 
-    fun connect(rawUrl: String) {
+    fun connect(rawUrl: String, allowInsecureLocal: Boolean = false) {
         val wsUrl = normalizeWebSocketUrl(rawUrl)
         if (wsUrl.isNullOrBlank()) {
             disconnect(HaIntegrationLinkState.READY_UNCONFIGURED, "HA URL not set")
+            return
+        }
+        HaNetworkPolicy.tokenTransportError(wsUrl, allowInsecureLocal)?.let { reason ->
+            disconnect(HaIntegrationLinkState.READY_UNCONFIGURED, reason)
             return
         }
         val token = accessTokenProvider()?.trim().orEmpty()
@@ -101,6 +108,7 @@ class HaWebSocketClient(
         activeSocket?.close(1000, "reconfigure")
         activeSocket = null
         activeWsUrl = wsUrl
+        insecureLocal = allowInsecureLocal
         manualDisconnect.set(false)
         backoffAttempt = 0
         openSocket(wsUrl)
@@ -191,6 +199,9 @@ class HaWebSocketClient(
         val wsClient = baseHttpClient.newBuilder()
             .pingInterval(30, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .apply { if (!wsUrl.startsWith("wss://", ignoreCase = true)) dns(HaNetworkPolicy.trustedDns) }
             .build()
 
         activeSocket = wsClient.newWebSocket(Request.Builder().url(wsUrl).build(), object : WebSocketListener() {
@@ -377,7 +388,7 @@ class HaWebSocketClient(
                     trimmed.startsWith("wss://", ignoreCase = true) -> trimmed
                 trimmed.startsWith("http://", ignoreCase = true) -> "ws://" + trimmed.substring(7)
                 trimmed.startsWith("https://", ignoreCase = true) -> "wss://" + trimmed.substring(8)
-                else -> "ws://$trimmed"
+                else -> "wss://$trimmed"
             }
             return if (wsBase.endsWith("/api/websocket", ignoreCase = true)) {
                 wsBase
@@ -419,15 +430,20 @@ class HaWebSocketClient(
             httpClient: OkHttpClient,
             rawUrl: String,
             accessToken: String?,
-            knownSecrets: Collection<String> = emptyList()
+            knownSecrets: Collection<String> = emptyList(),
+            allowInsecureLocal: Boolean = false
         ): Pair<Boolean, String> {
             val wsUrl = normalizeWebSocketUrl(rawUrl) ?: return false to "HA WS: URL not set"
             val token = accessToken?.trim().orEmpty()
             if (token.isEmpty()) return false to "HA WS: access token not set"
+            HaNetworkPolicy.tokenTransportError(wsUrl, allowInsecureLocal)?.let { return false to "HA WS: $it" }
             val started = System.currentTimeMillis()
             val client = httpClient.newBuilder()
                 .connectTimeout(5, TimeUnit.SECONDS)
                 .readTimeout(5, TimeUnit.SECONDS)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .apply { if (!wsUrl.startsWith("wss://", ignoreCase = true)) dns(HaNetworkPolicy.trustedDns) }
                 .build()
             val result = CompletableDeferred<Pair<Boolean, String>>()
             val json = Json { ignoreUnknownKeys = true }

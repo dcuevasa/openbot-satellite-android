@@ -20,6 +20,7 @@ object HaSettingKeys {
     const val WYOMING_TTS_ENDPOINT = "ha.wyomingTtsEndpoint"
     const val VOICE_STREAMING_ENABLED = "ha.voiceStreamingEnabled"
     const val WYOMING_ALLOWED_CLIENTS = "ha.wyomingAllowedClients"
+    const val ALLOW_INSECURE_LOCAL = "ha.allowInsecureLocal"
 }
 
 /**
@@ -29,6 +30,7 @@ object HaSettingKeys {
 object HaSecretKeys {
     const val HA_ACCESS_TOKEN = "secret.haAccessToken"
     const val HA_NOISE_PSK = "secret.haNoisePsk"
+    const val HA_WYOMING_TOKEN = "secret.haWyomingToken"
 }
 
 /**
@@ -45,11 +47,12 @@ data class HaIntegrationSettings(
     val requireNoiseEncryption: Boolean = true,
     val wyomingSatelliteEnabled: Boolean = false,
     val wyomingSatellitePort: Int = DEFAULT_WYOMING_SATELLITE_PORT,
-    val mdnsEnabled: Boolean = true,
+    val mdnsEnabled: Boolean = false,
     val wyomingSttEndpoint: String = "",
     val wyomingTtsEndpoint: String = "",
     val voiceStreamingEnabled: Boolean = false,
-    val wyomingAllowedClients: String = ""
+    val wyomingAllowedClients: String = "",
+    val allowInsecureLocal: Boolean = false
 ) {
     override fun toString(): String =
         "HaIntegrationSettings(enabled=$enabled, wsConfigured=${wsUrl.isNotBlank()}, " +
@@ -57,7 +60,7 @@ data class HaIntegrationSettings(
             "esphomeEnabled=$esphomeEnabled, esphomePort=$esphomePort, requireNoise=$requireNoiseEncryption, " +
             "wyomingSatelliteEnabled=$wyomingSatelliteEnabled, wyomingPort=$wyomingSatellitePort, " +
             "mdnsEnabled=$mdnsEnabled, wyomingSttConfigured=${wyomingSttEndpoint.isNotBlank()}, " +
-            "wyomingTtsConfigured=${wyomingTtsEndpoint.isNotBlank()}, voiceStreaming=$voiceStreamingEnabled)"
+            "wyomingTtsConfigured=${wyomingTtsEndpoint.isNotBlank()}, voiceStreaming=$voiceStreamingEnabled, insecureLocal=$allowInsecureLocal)"
 
     /** Hosts allowed to reach the Wyoming satellite: the explicit list, else the HA URL host. */
     fun wyomingAllowedHosts(): List<String> {
@@ -65,7 +68,7 @@ data class HaIntegrationSettings(
         if (explicit.isNotEmpty()) return explicit
         val url = wsUrl.trim()
         if (url.isEmpty()) return emptyList()
-        val withScheme = if ("://" in url) url else "ws://$url"
+        val withScheme = if ("://" in url) url else "wss://$url"
         val host = runCatching { java.net.URI(withScheme).host }.getOrNull()
         return listOfNotNull(host?.trim('[', ']'))
     }
@@ -89,11 +92,12 @@ data class HaIntegrationSettings(
                 requireNoiseEncryption = map[HaSettingKeys.REQUIRE_NOISE_PSK]?.toBooleanStrictOrNull() ?: true,
                 wyomingSatelliteEnabled = map[HaSettingKeys.WYOMING_SATELLITE_ENABLED]?.toBooleanStrictOrNull() ?: false,
                 wyomingSatellitePort = wyPort,
-                mdnsEnabled = map[HaSettingKeys.MDNS_ENABLED]?.toBooleanStrictOrNull() ?: true,
+                mdnsEnabled = map[HaSettingKeys.MDNS_ENABLED]?.toBooleanStrictOrNull() ?: false,
                 wyomingSttEndpoint = map[HaSettingKeys.WYOMING_STT_ENDPOINT]?.trim().orEmpty(),
                 wyomingTtsEndpoint = map[HaSettingKeys.WYOMING_TTS_ENDPOINT]?.trim().orEmpty(),
                 voiceStreamingEnabled = map[HaSettingKeys.VOICE_STREAMING_ENABLED]?.toBooleanStrictOrNull() ?: false,
-                wyomingAllowedClients = map[HaSettingKeys.WYOMING_ALLOWED_CLIENTS]?.trim().orEmpty()
+                wyomingAllowedClients = map[HaSettingKeys.WYOMING_ALLOWED_CLIENTS]?.trim().orEmpty(),
+                allowInsecureLocal = map[HaSettingKeys.ALLOW_INSECURE_LOCAL]?.toBooleanStrictOrNull() ?: false
             )
         }
     }

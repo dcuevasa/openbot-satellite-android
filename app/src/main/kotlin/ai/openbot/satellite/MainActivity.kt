@@ -536,6 +536,7 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
                     put(SecretKeys.TTS_API_KEY, VoiceSatelliteService.maskedSecret(SecretKeys.TTS_API_KEY))
                     put(SecretKeys.HA_ACCESS_TOKEN, VoiceSatelliteService.maskedSecret(SecretKeys.HA_ACCESS_TOKEN))
                     put(SecretKeys.HA_NOISE_PSK, VoiceSatelliteService.maskedSecret(SecretKeys.HA_NOISE_PSK))
+                    put(SecretKeys.HA_WYOMING_TOKEN, VoiceSatelliteService.maskedSecret(SecretKeys.HA_WYOMING_TOKEN))
                 }
                 val captureLabel = when {
                     t.isMicMuted -> "Muted (AudioRecord released)"
@@ -789,8 +790,15 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
                             key = HaSettingKeys.WS_URL,
                             title = "Home Assistant URL",
                             defaultValue = "",
-                            placeholder = "http://homeassistant.local:8123",
+                            placeholder = "https://homeassistant.local:8123",
                             maxLength = 160,
+                            visibilityRule = haEnabledRule
+                        ),
+                        ToggleControl(
+                            key = HaSettingKeys.ALLOW_INSECURE_LOCAL,
+                            title = "Allow Unencrypted HA (Warning)",
+                            subtitle = "Sends your token over http:// — only to this device or a Tailscale VPN address",
+                            defaultValue = false,
                             visibilityRule = haEnabledRule
                         ),
                         TextControl(
@@ -862,11 +870,20 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
                             maxLength = 160,
                             visibilityRule = haEnabledRule
                         ),
+                        TextControl(
+                            key = SecretKeys.HA_WYOMING_TOKEN,
+                            title = "Wyoming Token (Optional, Keystore)",
+                            defaultValue = VoiceSatelliteService.maskedSecret(SecretKeys.HA_WYOMING_TOKEN),
+                            placeholder = "Stock Home Assistant cannot send one",
+                            maxLength = 128,
+                            isSecret = true,
+                            visibilityRule = haEnabledRule
+                        ),
                         ToggleControl(
                             key = HaSettingKeys.MDNS_ENABLED,
                             title = "mDNS Discovery Advertising",
-                            subtitle = "Advertises _esphomelib._tcp & _wyoming._tcp when enabled",
-                            defaultValue = true,
+                            subtitle = "Advertises ESPHome (_esphomelib._tcp) on the local network",
+                            defaultValue = false,
                             visibilityRule = haEnabledRule
                         ),
                         TextControl(
