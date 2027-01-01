@@ -3,6 +3,21 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// Release signing comes from the environment or ~/.gradle/gradle.properties, never from the repo.
+fun signingValue(name: String): String? =
+    (System.getenv(name) ?: providers.gradleProperty(name).orNull)?.takeIf { it.isNotBlank() }
+
+val signingNames = listOf("ORBIT_KEYSTORE_PATH", "ORBIT_KEYSTORE_PASSWORD", "ORBIT_KEY_ALIAS", "ORBIT_KEY_PASSWORD")
+val signing = signingNames.associateWith { signingValue(it) }
+val hasReleaseKey = signing.values.all { it != null }
+require(hasReleaseKey || signing.values.all { it == null }) {
+    "Incomplete release signing: set all of ${signingNames.joinToString()} or none."
+}
+
+// -Porbit.abiSplits=true builds one APK per ABI instead of a single APK.
+val abiSplits = providers.gradleProperty("orbit.abiSplits").orNull.toBoolean()
+val supportedAbis = listOf("arm64-v8a", "armeabi-v7a")
+
 android {
     namespace = "ai.openbot.satellite"
     compileSdk = 37
@@ -15,8 +30,29 @@ android {
         versionCode = 1
         versionName = "0.1.0"
 
-        ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        if (!abiSplits) {
+            ndk {
+                abiFilters += supportedAbis
+            }
+        }
+    }
+
+    splits {
+        abi {
+            isEnable = abiSplits
+            reset()
+            include(*supportedAbis.toTypedArray())
+        }
+    }
+
+    signingConfigs {
+        if (hasReleaseKey) {
+            create("release") {
+                storeFile = file(signing.getValue("ORBIT_KEYSTORE_PATH")!!)
+                storePassword = signing.getValue("ORBIT_KEYSTORE_PASSWORD")
+                keyAlias = signing.getValue("ORBIT_KEY_ALIAS")
+                keyPassword = signing.getValue("ORBIT_KEY_PASSWORD")
+            }
         }
     }
 
@@ -26,7 +62,17 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = signingConfigs.findByName("release")
+        }
+        // The release R8 configuration plus an on-device self-test (src/smoke). Never distributed.
+        create("smoke") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".smoke"
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "release"
         }
     }
 
@@ -53,4 +99,5 @@ dependencies {
     implementation(project(":feature:protocol-openbot"))
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     testImplementation("junit:junit:4.13.2")
+    "smokeImplementation"("com.google.protobuf:protobuf-kotlin-lite:4.37.1")
 }
