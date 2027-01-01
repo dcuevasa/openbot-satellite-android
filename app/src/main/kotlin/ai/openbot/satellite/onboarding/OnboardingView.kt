@@ -8,6 +8,7 @@ import ai.openbot.satellite.feature.openbot.PairingProbe
 import ai.openbot.satellite.feature.openbot.PairingProbeResult
 import ai.openbot.satellite.feature.openbot.PairingResult
 import ai.openbot.satellite.feature.openbot.PairingStore
+import ai.openbot.satellite.feature.openbot.SecretKeys
 import ai.openbot.satellite.feature.openbot.SecretVault
 import ai.openbot.satellite.feature.voice.LocalOfflineTurnHandler
 import android.app.Activity
@@ -17,6 +18,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.text.InputFilter
 import android.text.InputType
 import android.view.Gravity
 import android.view.MotionEvent
@@ -56,10 +58,11 @@ interface OnboardingHost {
     fun wakePhrase(): String
     fun setWakePhrase(phrase: String)
     fun currentApiUrl(): String
+    fun currentGatewayUrl(): String
     /** Endpoints already in settings, so a recreated or reopened wizard still knows them. */
     fun savedPairing(): PairingConfig?
-    /** Applies saved settings; the token is already in [vault]. */
-    fun applyPairing(settings: Map<String, String>, token: String)
+    /** Applies saved settings; [vault] already holds whatever may be stored. */
+    fun applyPairing(settings: Map<String, String>)
     fun requestHomeRole()
     fun isHomeRoleHeld(): Boolean
     fun openAdminEscapeHatch()
@@ -83,6 +86,10 @@ class OnboardingView(
     private var pairPage = PairPage.CHOOSE
     private var config: PairingConfig? = host.savedPairing()
     private var pendingError: String? = null
+    private var trusted = false
+    private var tokenField: EditText? = null
+    private var probing = false
+    private var testMessage: String? = null
     private var micDenied = false
     private var cameraDenied = false
     private var scanner: QrScannerView? = null
@@ -185,7 +192,29 @@ class OnboardingView(
         return true
     }
 
+    /** The activity lost focus: the camera must not keep running. */
+    fun onHostPause() {
+        if (scanner == null) return
+        stopScanner()
+        pairPage = PairPage.CHOOSE
+        render()
+    }
+
+    /** The activity left the screen: drop the typed token and any unverified candidate. */
+    fun onHostStop() {
+        tokenField?.text?.clear()
+        if (probing) {
+            work?.cancel()
+            probing = false
+            step = OnboardingStep.PAIR
+            pairPage = PairPage.REVIEW
+            pendingError = "The test was interrupted and the token was discarded. Enter it again."
+            render()
+        }
+    }
+
     fun release() {
+        tokenField?.text?.clear()
         stopScanner()
         scope.cancel()
         secureWindow(false)
@@ -212,6 +241,7 @@ class OnboardingView(
                         fail(error.message)
                     } else {
                         config = result.config
+                        trusted = false
                         pendingError = null
                         pairPage = PairPage.REVIEW
                         render()
@@ -246,6 +276,8 @@ class OnboardingView(
     private fun render() {
         stopScanner()
         hideKeyboard()
+        tokenField?.text?.clear()
+        tokenField = null
         secureWindow(step == OnboardingStep.PAIR && pairPage == PairPage.REVIEW)
         spokenTestResult = null
         body.removeAllViews()
@@ -374,6 +406,8 @@ class OnboardingView(
     private fun paste() {
         title("Paste config")
         val field = field("Orbit config JSON", "paste_field").apply {
+            filters = arrayOf(InputFilter.LengthFilter(PairingConfigParser.MAX_FILE_BYTES + 1))
+            isSaveEnabled = false
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
                 InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             minLines = 4
@@ -387,37 +421,28 @@ class OnboardingView(
 
     private fun review() {
         val current = config ?: return choose()
-        title(current.name ?: "Review endpoint")
-        say("Gateway: ${current.gatewayUrl.substringBefore('?')}\n${security(current.gatewayUrl)}")
-        current.apiUrl?.let { say("API: ${it.substringBefore('?')}\n${security(it)}") }
+        title("Check this address")
+        say("This config is not verified. Continue only if you recognise the address below.", WARN)
+        current.name?.let { say("Name given by the config (unverified): $it", MUTED) }
+        endpoint("Gateway", current.gatewayUrl)
+        current.apiUrl?.let { endpoint("API", it) }
+        say(
+            current.expiresAt?.let { "The source says this config expires $it (unverified)." }
+                ?: "No expiry - verify source.",
+            MUTED
+        )
         if (current.cleartext) say("\u26a0 ${CleartextPolicy.WARNING}", WARN)
-        if (PairingStore.replacesApiHost(host.currentApiUrl(), current)) {
+        if (PairingStore.replacesApiOrigin(host.currentApiUrl(), current)) {
             say("Saved API keys for the previous API address will be removed.", WARN)
         }
         pendingError?.let { error(it) }
-        val token = field("Bearer token", "token").apply {
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            isSaveEnabled = false
-            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
-        }
-        add(token)
-        var visible = false
-        button("Show token", tag = "show_token") { view ->
-            visible = !visible
-            token.inputType = InputType.TYPE_CLASS_TEXT or
-                if (visible) InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD else InputType.TYPE_TEXT_VARIATION_PASSWORD
-            token.setSelection(token.text.length)
-            (view as Button).text = if (visible) "Hide token" else "Show token"
-        }
-        button("Save & test", primary = true, tag = "save_test") {
-            val clean = PairingStore.cleanToken(token.text.toString())
-            if (clean == null) {
-                token.error = PairingError.INVALID_TOKEN.message
-                token.requestFocus()
-            } else {
-                token.text.clear()
-                saveAndTest(current, clean)
+        if (!trusted) {
+            button("I trust this address", primary = true, tag = "trust") {
+                trusted = true
+                render()
             }
+        } else {
+            tokenEntry(current)
         }
         button("Replace config", tag = "replace") {
             config = null
@@ -426,27 +451,108 @@ class OnboardingView(
         }
     }
 
+    private fun endpoint(role: String, url: String) {
+        val origin = PairingConfigParser.origin(url) ?: url
+        val hostName = PairingConfigParser.httpUrl(url)?.host.orEmpty()
+        say("$role address: $origin", Color.WHITE).apply {
+            tag = "origin_$role"
+            textSize = 19f
+        }
+        say("Host (ASCII): $hostName\n${security(url)}\nFull URL: $url")
+        if (hostName.split('.').any { it.startsWith("xn--") }) {
+            say("This host uses international characters that can imitate other names.", WARN)
+        }
+    }
+
+    private fun tokenEntry(current: PairingConfig) {
+        val token = SecretEditText(context).apply {
+            hint = "Bearer token"
+            tag = "token"
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            setHintTextColor(MUTED)
+            background = rounded(CHIP, 10f)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            minHeight = dp(48)
+        }
+        tokenField = token
+        add(token)
+        button("Show token", tag = "show_token") { view ->
+            (view as Button).text = if (token.toggleVisibility()) "Hide token" else "Show token"
+        }
+        button("Save & test", primary = true, tag = "save_test") {
+            val clean = PairingStore.cleanToken(token.text.toString())
+            if (clean == null) {
+                token.error = PairingError.INVALID_TOKEN.message
+                token.requestFocus()
+            } else {
+                token.text.clear()
+                testThenSave(current, clean)
+            }
+        }
+    }
+
     private fun security(url: String) =
         if (CleartextPolicy.isCleartext(url)) "Not encrypted" else "Encrypted (TLS)"
 
-    private fun saveAndTest(current: PairingConfig, token: String) {
-        val settings = PairingStore.save(current, token, host.currentApiUrl(), host.vault)
-        progress.status = GatewayStatus.SAVED_OFFLINE
-        host.applyPairing(settings, token)
+    /** The candidate stays in memory until the Gateway accepts it. */
+    private fun testThenSave(current: PairingConfig, token: String) {
         step = OnboardingStep.TEST
-        if (!reentry) progress.step = step
+        testMessage = "Connecting\u2026"
+        probing = true
         render()
-        runTest()
+        work?.cancel()
+        work = scope.launch {
+            val error = withContext(Dispatchers.IO) { PairingConfigParser.cleartextError(current) }
+            if (error != null) {
+                probing = false
+                step = OnboardingStep.PAIR
+                fail(error.message)
+                return@launch
+            }
+            val result = withContext(Dispatchers.IO) { PairingProbe.probe(httpClient, current.gatewayUrl, token) }
+            probing = false
+            val settings = PairingStore.commit(
+                current, result, token, host.currentGatewayUrl(), host.currentApiUrl(), host.vault
+            )
+            if (settings == null) {
+                rejected()
+                return@launch
+            }
+            progress.status = if (result == PairingProbeResult.CONNECTED) GatewayStatus.CONNECTED
+            else GatewayStatus.SAVED_OFFLINE
+            host.applyPairing(settings)
+            if (!reentry) progress.step = OnboardingStep.TEST
+            testMessage = outcome(result)
+            render()
+        }
+    }
+
+    private fun rejected() {
+        progress.status = GatewayStatus.NOT_PAIRED
+        step = OnboardingStep.PAIR
+        if (!reentry) progress.step = step
+        pairPage = PairPage.REVIEW
+        pendingError = "This bearer token was not accepted. Enter a current token and try again."
+        render()
+    }
+
+    private fun outcome(result: PairingProbeResult) = when (result) {
+        PairingProbeResult.CONNECTED -> "Gateway connected. Your endpoint is ready."
+        else -> "Orbit couldn't reach this endpoint. Check the address and network, or continue in Offline mode." +
+            if (host.vault.hasSecret(SecretKeys.GATEWAY_TOKEN)) ""
+            else " Saved \u2022 Offline. The token was not stored; enter it again when the endpoint is reachable."
     }
 
     private var testStatus: TextView? = null
 
     private fun test() {
         title("Test Orbit")
-        testStatus = say("Not tested yet.").apply {
+        testStatus = say(testMessage ?: "Not tested yet.").apply {
             tag = "test_status"
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
+        if (probing) return
         button("Run connection test", primary = true, tag = "run_test") { runTest() }
         if (host.hasMicPermission()) {
             say("Spoken test: say \"${host.wakePhrase()}\", then \"Confirm Orbit is connected.\"", MUTED)
@@ -467,37 +573,28 @@ class OnboardingView(
         button("Continue", tag = "continue") { advance() }
     }
 
+    /** Re-tests with the stored token; there is none unless the Gateway accepted it before. */
     private fun runTest() {
         val status = testStatus ?: return
         val url = config?.gatewayUrl
-        val token = host.vault.getSecret(ai.openbot.satellite.feature.openbot.SecretKeys.GATEWAY_TOKEN)
+        val token = host.vault.getSecret(SecretKeys.GATEWAY_TOKEN)
         if (url == null || token == null) {
-            status.text = "Pair an endpoint first."
+            status.text = "No accepted token is stored. Choose Edit endpoint and enter it again."
             return
         }
         status.text = "Connecting\u2026"
         work?.cancel()
         work = scope.launch {
-            when (withContext(Dispatchers.IO) { PairingProbe.probe(httpClient, url, token) }) {
-                PairingProbeResult.CONNECTED -> {
-                    progress.status = GatewayStatus.CONNECTED
-                    status.text = "Gateway connected. Your endpoint is ready."
-                }
-                PairingProbeResult.UNREACHABLE -> {
-                    progress.status = GatewayStatus.SAVED_OFFLINE
-                    status.text = "Orbit couldn't reach this endpoint. Check the address and network, " +
-                        "or continue in Offline mode."
-                }
-                PairingProbeResult.TOKEN_REJECTED -> {
-                    PairingStore.forget(token, host.vault)
-                    progress.status = GatewayStatus.NOT_PAIRED
-                    step = OnboardingStep.PAIR
-                    if (!reentry) progress.step = step
-                    pairPage = PairPage.REVIEW
-                    pendingError = "This bearer token was not accepted. Enter a current token and try again."
-                    render()
-                }
+            val result = withContext(Dispatchers.IO) { PairingProbe.probe(httpClient, url, token) }
+            if (result == PairingProbeResult.TOKEN_REJECTED) {
+                PairingStore.forget(token, host.vault)
+                rejected()
+                return@launch
             }
+            progress.status = if (result == PairingProbeResult.CONNECTED) GatewayStatus.CONNECTED
+            else GatewayStatus.SAVED_OFFLINE
+            testMessage = outcome(result)
+            status.text = testMessage
         }
     }
 

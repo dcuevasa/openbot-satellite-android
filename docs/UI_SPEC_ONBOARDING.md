@@ -33,7 +33,7 @@ Show a short rationale before invoking Android’s microphone runtime permission
 - **Paste config:** offer a multiline paste field for the same JSON format. “Read config” parses it; never auto-connect on scan, import, or paste.
 - Successful parse opens review. Show endpoint role, normalized URL, and its security status; allow replacing/importing the config again. Token entry is a separate masked password field with paste support, a visibility toggle, and no clipboard-read automation.
 
-**Review actions:** “Save & test” and “Back”. Save the token only to Android Keystore-backed storage; exclude it from logs, analytics, backups, screenshots, accessibility announcements, and UI summaries. Do not place it in config/QR data or persist it in preferences/files. A saved cleartext endpoint must carry the persistent warning “Unencrypted (LAN/Tailscale)” on this screen and the Hub & Voice connection status.
+**Review actions:** "I trust this address" (required before the token field appears), then "Save & test"; "Replace config" and "Back". The token is held in memory until the Gateway accepts it, and only then written to Android Keystore-backed storage (see Security requirements). A saved cleartext endpoint must carry the persistent warning "Unencrypted (LAN/Tailscale)" on this screen and the Hub & Voice connection status.
 
 ### 4. Test connection
 
@@ -44,7 +44,7 @@ With microphone permission, offer “Speak a test” and display “Say: ‘Conf
 - **Connected:** “Gateway connected. Your endpoint is ready.”
 - **Offline/unreachable:** “Orbit couldn’t reach this endpoint. Check the address and network, or continue in Offline mode.” Actions: “Try again”, “Edit endpoint”, “Continue in Offline mode”.
 - **Authentication rejected:** “This bearer token was not accepted. Enter a current token and try again.” Return to the masked token field; do not keep a rejected token.
-- **Offline-mode typed exercise:** accept typed input and show the local `OFFLINE_DEGRADED` result only. Label it “Local test — Gateway still offline”; never imply that the endpoint connected or that a remote round trip succeeded. Preserve the endpoint as “Saved • Offline” only if the user explicitly chose “Save & test”; show retry and edit actions.
+- **Offline-mode typed exercise:** accept typed input and show the local `OFFLINE_DEGRADED` result only. Label it "Local test - Gateway still offline"; never imply that the endpoint connected or that a remote round trip succeeded. An unreachable endpoint is kept as "Saved · Offline" without the unverified token; show retry and edit actions.
 
 Never show a success state based only on syntactic URL validation. Do not claim a spoken round trip when no Gateway is available.
 
@@ -85,10 +85,10 @@ Use one compact UTF-8 JSON format for QR payloads and config files:
 Validate before saving or connecting:
 
 1. Accept UTF-8 JSON only; cap QR input at 8 KiB and config input at 64 KiB. Require the exact format marker and version `1`; reject malformed JSON, missing fields, duplicate endpoint kinds, extra endpoints, invalid timestamps, and expired `expiresAt` with distinct errors. Do not treat a missing expiry as expired.
-2. Require one to two endpoints. `gateway` accepts `ws://` or `wss://`; `api` accepts `http://` or `https://`. Require a valid absolute URL with host; reject fragments, user-info, unsupported schemes, whitespace/control characters, and blank paths only where the endpoint contract requires one. Normalize for display, but preserve valid path/query.
+2. Require one to two endpoints. `gateway` accepts `ws://` or `wss://`; `api` accepts `http://` or `https://`. Require a valid absolute hierarchical URL with host and valid port; reject query strings (neither contract uses one), fragments, user-info, backslashes, unsupported schemes and whitespace/control characters. Store the canonical form (ASCII or punycode host, default port removed). Typed Hub & Voice endpoints use the same rule.
 3. Run `CleartextPolicy.errorFor()` off the main thread for every `http://` or `ws://` URL. Cleartext is allowed only if resolution succeeds and **every** resolved address is loopback, RFC1918, link-local, IPv6 ULA, or 100.64.0.0/10. Reject unresolved, mixed local/public, or public cleartext targets with the policy’s actionable “use HTTPS/WSS” reason. Accept HTTPS/WSS without this local-address restriction.
 4. Recheck cleartext resolution at connection time and on redirects; DNS change or a redirect to a disallowed address must block the request. Accepted cleartext remains visibly warned as “Unencrypted (LAN/Tailscale)”.
-5. Require a non-empty bearer token for “Save & test”; trim pasted outer whitespace, reject embedded whitespace/control characters, and never echo it in validation errors. Store only in Keystore-backed storage. On HTTP/WebSocket auth rejection, delete the rejected value and request a replacement.
+5. Require a non-empty bearer token for "Save & test"; trim pasted outer whitespace, reject embedded whitespace/control characters, cap at 4096 characters and never echo it in validation errors. Store only in Keystore-backed storage, and only after acceptance. On HTTP/WebSocket auth rejection, discard the candidate, delete a stored copy of the rejected value and request a replacement.
 6. Make endpoint and token validation errors inline, associated with their fields, and retain non-secret form input after correction. Do not log raw QR/config contents, endpoint query secrets, or token values.
 
 ## Error copy
@@ -122,3 +122,18 @@ Use the system font scale, clear heading hierarchy, high-contrast text, and conc
 - A reachable test produces “Gateway connected” only after the actual remote test succeeds. Unreachable endpoints produce Offline mode; typed fallback reports `OFFLINE_DEGRADED` and never a remote success.
 - HOME takeover is optional and uses the system role chooser; cancel and “Not now” retain the existing launcher.
 - TalkBack can complete every flow, identify inline errors and cleartext warnings, and enter a token without its value being spoken; focus, large text, display cutout, and narrow landscape layout remain usable.
+
+## Security requirements
+
+Added from the Security Reviewer's design review of this document. Where earlier text differs, this section applies.
+
+1. **Imported config is untrusted, not authenticated pairing.** Review shows the canonical origin and ASCII/punycode host prominently, separate from the unverified friendly name, and requires "I trust this address" before token entry. Nothing is labelled "paired" or "verified". "Connected" appears only after the Gateway answers `auth.ok` to `hello`. Nothing connects automatically.
+2. **Two-phase token commit.** The token stays in memory until the Gateway accepts it. Unreachable: save the addresses as "Saved · Offline" and discard the token. Rejected: discard it, delete a stored copy of the same value and clear the field. Without a Gateway server no token is persisted and no success is simulated. A stored token or API key never follows an endpoint to a different origin, and the Gateway token is not copied into any API key slot.
+3. **`expiresAt`** is an unsigned claim by the source about freshness, parsed strictly as a UTC instant. It gives no replay protection. When absent, show "No expiry - verify source".
+4. **Parser.** 8 KiB QR and 64 KiB file/paste caps, reading at most cap+1 bytes; strict UTF-8; nesting depth at most 8; unknown fields and duplicate keys rejected at every level; 1-2 endpoints; name at most 128 and URL at most 2048 characters; credential-like keys rejected anywhere; control and bidirectional characters rejected in names; imported text rendered as plain text.
+5. **URL rule:** see validation rule 2.
+6. **Network policy at every sink.** `CleartextPolicy` off the main thread before saving and before the test; the guarded client at connect time (local-only DNS, literal and peer checks, no proxy for cleartext). The authenticated test follows no redirects and never downgrades TLS.
+7. **No secondary token copies:** never in saved state, preferences, files, backups, logs, exceptions, notifications or masked previews. The token field disables view state, Autofill, content capture, suggestions and keyboard learning, reports only "Token entered" or "Token empty" to accessibility, is cleared on Back, background and completion, and the window is `FLAG_SECURE` while it is on screen.
+8. **Clipboard:** no listeners, previews or background reads. Paste is a user action in the field; the app neither logs paste failures nor clears the clipboard.
+9. **Ingress.** In-app CameraX/ZXing scanner only, QR format only, one keep-latest analyzer, first result only, then the camera and torch are released; frames are never saved; camera permission is asked only after the scan action and the camera stops on pause. Files come from `ACTION_OPEN_DOCUMENT` with `CATEGORY_OPENABLE`, `content://` only, read once with no persisted permission. No `VIEW`, `SEND` or `orbit://` intent is accepted.
+10. **Adversarial tests** cover the limits above, DNS and redirect attacks, token handling across background and recreation, and accessibility disclosure.

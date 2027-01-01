@@ -27,11 +27,12 @@ class PairingTest {
     private fun errorOf(text: String) = (parse(text) as PairingResult.Rejected).error
 
     @Test
-    fun acceptsVersion1AndKeepsPathAndQuery() {
-        val api = """{"kind":"api","url":"HTTPS://orbit.example.ts.net/base?v=2"}"""
+    fun acceptsVersion1AndStoresCanonicalUrls() {
+        val api = """{"kind":"api","url":"HTTPS://Orbit.Example.ts.net:443/base"}"""
         val config = (parse(json("$gateway,$api", ""","name":"Home","expiresAt":"2027-01-02T00:00:00Z"""")) as PairingResult.Valid).config
         assertEquals("wss://orbit.example.ts.net/ws/satellite", config.gatewayUrl)
-        assertEquals("https://orbit.example.ts.net/base?v=2", config.apiUrl)
+        assertEquals("https://orbit.example.ts.net/base", config.apiUrl)
+        assertEquals("2027-01-02T00:00:00Z", config.expiresAt.toString())
         assertFalse(config.cleartext)
         assertFalse(config.toString(), "example" in config.toString())
     }
@@ -61,7 +62,7 @@ class PairingTest {
 
     @Test
     fun enforcesSizeAndUtf8Limits() {
-        val big = json(extra = ""","name":"${"a".repeat(PairingConfigParser.MAX_QR_BYTES)}"""")
+        val big = json() + " ".repeat(PairingConfigParser.MAX_QR_BYTES)
         assertTrue(parse(big) is PairingResult.Valid)
         assertTrue(PairingConfigParser.parse(big.toByteArray(), PairingConfigParser.MAX_QR_BYTES, now) is PairingResult.Rejected)
         assertTrue(PairingConfigParser.parse(byteArrayOf(0x7B, 0xC3.toByte(), 0x28, 0x7D), now = now) is PairingResult.Rejected)
@@ -85,41 +86,145 @@ class PairingTest {
     }
 
     @Test
-    fun savingPutsTheTokenOnlyInTheVaultAndDropsKeysForAnotherApiHost() {
-        val vault = InMemorySecretVault(mapOf(SecretKeys.OPENAI_API_KEY to "cloud-key"))
-        val config = PairingConfig(null, "wss://gw.example/ws", "https://other.example")
-        val settings = PairingStore.save(config, "tok", "https://api.openai.com/v1", vault)
-        assertEquals("tok", vault.getSecret(SecretKeys.GATEWAY_TOKEN))
-        assertNull("old key must not reach the new host", vault.getSecret(SecretKeys.OPENAI_API_KEY))
-        assertFalse(settings.values.any { it == "tok" })
-
-        val sameHost = PairingConfig(null, "wss://gw.example/ws", "https://gw.example")
-        PairingStore.save(sameHost, "tok2", "", vault)
-        assertEquals("tok2", vault.getSecret(SecretKeys.OPENAI_API_KEY))
-        PairingStore.forget("tok2", vault)
-        assertNull(vault.getSecret(SecretKeys.GATEWAY_TOKEN))
-        assertNull(vault.getSecret(SecretKeys.OPENAI_API_KEY))
+    fun rejectsDuplicateUnknownHiddenAndOverlongFields() {
+        val invalid = listOf(
+            json(extra = ""","version":1"""),
+            json(extra = ""","\u0076ersion":1"""),
+            json("""{"kind":"gateway","url":"wss://a.example","url":"wss://b.example"}"""),
+            json(extra = ""","@type":"x""""),
+            json("""{"kind":"gateway","url":"wss://a.example","headers":{}}"""),
+            json(extra = ""","meta":{"deep":{"API_KEY":"x"}}"""),
+            json(extra = ""","name":"a\r\nb""""),
+            json(extra = ""","name":"safe\u202Egpj.exe""""),
+            json(extra = ""","name":"${"n".repeat(129)}"""")
+        )
+        invalid.forEach { assertEquals(it.take(120), PairingError.INVALID, errorOf(it)) }
+        listOf("wss://a.example/?room=1", "wss://a.example:70000", "wss://a.example/" + "p".repeat(2_048)).forEach {
+            assertEquals(it.take(60), PairingError.INVALID_URL, errorOf(json("""{"kind":"gateway","url":"$it"}""")))
+        }
+        assertTrue(parse(json(extra = ""","name":"${"n".repeat(128)}"""")) is PairingResult.Valid)
     }
 
     @Test
-    fun probeReportsOnlyARealUpgradeAsConnected() = runBlocking {
+    fun internationalHostsAreStoredAsPunycode() {
+        val config = (parse(json("""{"kind":"gateway","url":"wss://b\u00fccher.example/ws"}""")) as PairingResult.Valid).config
+        assertEquals("wss://xn--bcher-kva.example/ws", config.gatewayUrl)
+        assertEquals("wss://xn--bcher-kva.example", PairingConfigParser.origin(config.gatewayUrl))
+        assertEquals("ws://[::1]:8765", PairingConfigParser.origin("ws://[::1]:8765/ws"))
+    }
+
+    @Test
+    fun readingStopsOneBytePastTheCap() {
+        var served = 0
+        val endless = object : java.io.InputStream() {
+            override fun read(): Int = 'a'.code.also { served++ }
+            override fun read(b: ByteArray, off: Int, len: Int): Int = len.also { served += it; b.fill(97, off, off + it) }
+        }
+        val bytes = PairingConfigParser.readCapped(endless, 1_000)
+        assertEquals(1_001, bytes.size)
+        assertEquals(1_001, served)
+        assertTrue(PairingConfigParser.parse(bytes, 1_000, now) is PairingResult.Rejected)
+    }
+
+    @Test
+    fun aRebindingHostNameIsRefusedAtConnectTime() {
+        var answer = "192.168.1.4"
+        val dns = LocalOnlyDns(object : okhttp3.Dns {
+            override fun lookup(hostname: String) = listOf(InetAddress.getByName(answer))
+        })
+        assertEquals(1, dns.lookup("gw.home").size)
+        answer = "8.8.8.8"
+        org.junit.Assert.assertThrows(java.io.IOException::class.java) { dns.lookup("gw.home") }
+        val mapped = PairingConfig(null, "ws://[::ffff:8.8.8.8]/ws", null)
+        assertEquals(PairingError.CLEARTEXT, PairingConfigParser.cleartextError(mapped))
+    }
+
+    private val config = PairingConfig(null, "wss://gw.example/ws", "https://api.example/")
+
+    private fun commit(result: PairingProbeResult, vault: SecretVault, previousGateway: String = "") =
+        PairingStore.commit(config, result, "tok", previousGateway, "https://api.openai.com/v1", vault)
+
+    @Test
+    fun onlyAnAcceptedTokenIsStoredAndNeverCopied() {
+        val vault = InMemorySecretVault(mapOf(SecretKeys.OPENAI_API_KEY to "cloud-key"))
+        val settings = commit(PairingProbeResult.CONNECTED, vault)!!
+        assertEquals("tok", vault.getSecret(SecretKeys.GATEWAY_TOKEN))
+        assertNull("old key must not reach the new origin", vault.getSecret(SecretKeys.OPENAI_API_KEY))
+        assertFalse(settings.values.any { it == "tok" })
+
+        val offline = InMemorySecretVault()
+        assertTrue(commit(PairingProbeResult.UNREACHABLE, offline) != null)
+        assertTrue(offline.allKnownValues().isEmpty())
+    }
+
+    @Test
+    fun oldTokensDoNotFollowANewOriginAndRejectedOnesAreDeleted() {
+        val moved = InMemorySecretVault(mapOf(SecretKeys.GATEWAY_TOKEN to "old"))
+        commit(PairingProbeResult.UNREACHABLE, moved, "wss://elsewhere.example/ws")
+        assertNull(moved.getSecret(SecretKeys.GATEWAY_TOKEN))
+
+        val same = InMemorySecretVault(mapOf(SecretKeys.GATEWAY_TOKEN to "old"))
+        commit(PairingProbeResult.UNREACHABLE, same, "wss://gw.example/other")
+        assertEquals("old", same.getSecret(SecretKeys.GATEWAY_TOKEN))
+
+        assertNull(commit(PairingProbeResult.TOKEN_REJECTED, same))
+        assertEquals("a different stored token survives", "old", same.getSecret(SecretKeys.GATEWAY_TOKEN))
+        val refused = InMemorySecretVault(mapOf(SecretKeys.GATEWAY_TOKEN to "tok"))
+        commit(PairingProbeResult.TOKEN_REJECTED, refused)
+        assertNull(refused.getSecret(SecretKeys.GATEWAY_TOKEN))
+    }
+
+    /** A Gateway that answers `hello` with [reply], or closes with [closeCode]. */
+    private fun gateway(reply: String?, closeCode: Int = 0) = MockResponse().withWebSocketUpgrade(
+        object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                assertTrue(text, "\"hello\"" in text)
+                if (reply != null) webSocket.send("""{"type":"$reply"}""")
+                if (closeCode != 0) webSocket.close(closeCode, "no")
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(1000, null)
+            }
+        }
+    )
+
+    @Test
+    fun onlyAnAuthOkRoundTripCountsAsConnected() = runBlocking {
         MockWebServer().use { server ->
             server.start()
             val url = "ws://127.0.0.1:${server.port}/ws"
-            server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
-                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                    webSocket.close(code, reason)
-                }
-
-                override fun onOpen(webSocket: WebSocket, response: Response) = Unit
-            }))
-            assertEquals(PairingProbeResult.CONNECTED, PairingProbe.probe(OkHttpClient(), url, "t"))
+            suspend fun probe() = PairingProbe.probe(OkHttpClient(), url, "t", 1_500L)
+            server.enqueue(gateway("auth.ok"))
+            assertEquals(PairingProbeResult.CONNECTED, probe())
             assertEquals("Bearer t", server.takeRequest().getHeader("Authorization"))
             server.enqueue(MockResponse().setResponseCode(401))
-            assertEquals(PairingProbeResult.TOKEN_REJECTED, PairingProbe.probe(OkHttpClient(), url, "t"))
-            server.enqueue(MockResponse().setResponseCode(200))
-            assertEquals(PairingProbeResult.UNREACHABLE, PairingProbe.probe(OkHttpClient(), url, "t"))
+            assertEquals(PairingProbeResult.TOKEN_REJECTED, probe())
+            server.enqueue(gateway("auth.error"))
+            assertEquals(PairingProbeResult.TOKEN_REJECTED, probe())
+            server.enqueue(gateway(null, closeCode = 4001))
+            assertEquals(PairingProbeResult.TOKEN_REJECTED, probe())
+            server.enqueue(gateway(null))
+            assertEquals("an open socket alone proves nothing", PairingProbeResult.UNREACHABLE, probe())
+            server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "http://192.0.2.1/ws"))
+            assertEquals(PairingProbeResult.UNREACHABLE, probe())
         }
         assertEquals(PairingProbeResult.UNREACHABLE, PairingProbe.probe(OkHttpClient(), "ws://192.0.2.1/ws", "t"))
+    }
+
+    @Test
+    fun aCrossOriginRedirectNeverCarriesTheBearerToken() {
+        MockWebServer().use { first ->
+            MockWebServer().use { second ->
+                first.start()
+                second.start()
+                first.enqueue(MockResponse().setResponseCode(307).setHeader("Location", second.url("/b").toString()))
+                second.enqueue(MockResponse().setBody("ok"))
+                val url = first.url("/a").toString()
+                val request = okhttp3.Request.Builder().url(url).header("Authorization", "Bearer t").build()
+                OkHttpClient().forEndpoint(url).newCall(request).execute().close()
+                assertNull(second.takeRequest().getHeader("Authorization"))
+            }
+        }
     }
 }

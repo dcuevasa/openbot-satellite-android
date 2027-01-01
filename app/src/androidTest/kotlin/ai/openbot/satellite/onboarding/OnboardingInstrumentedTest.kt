@@ -7,6 +7,8 @@ import android.Manifest
 import android.graphics.Bitmap
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
+import androidx.lifecycle.Lifecycle
 import android.widget.EditText
 import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
@@ -44,16 +46,25 @@ class OnboardingInstrumentedTest {
     @Volatile
     private var acceptedToken = "good-token"
 
+    @Volatile
+    private var serverOnline = true
+
     @Before
     fun setUp() {
         OnboardingProgress(context).reset()
         vault.clearAll()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse =
-                if (request.getHeader("Authorization") != "Bearer $acceptedToken") {
+                if (!serverOnline) {
+                    MockResponse().setResponseCode(503)
+                } else if (request.getHeader("Authorization") != "Bearer $acceptedToken") {
                     MockResponse().setResponseCode(401)
                 } else {
                     MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                        override fun onMessage(webSocket: WebSocket, text: String) {
+                            webSocket.send("""{"type":"auth.ok"}""")
+                        }
+
                         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                             webSocket.close(code, reason)
                         }
@@ -103,6 +114,12 @@ class OnboardingInstrumentedTest {
 
     private fun OnboardingView.textOf(tag: String) = findViewWithTag<TextView>(tag)?.text?.toString().orEmpty()
 
+    private fun ActivityScenario<MainActivity>.trust() {
+        await("trust is asked before the token") { it.findViewWithTag<View>("trust") != null }
+        wizard { assertNull(it.findViewWithTag<View>("token")) }
+        click("trust")
+    }
+
     private fun ActivityScenario<MainActivity>.enterToken(token: String) {
         wizard { it.findViewWithTag<EditText>("token").setText(token) }
         click("save_test")
@@ -121,8 +138,24 @@ class OnboardingInstrumentedTest {
             app.await("bad code is reported") { it.textOf("error").startsWith("This isn't a valid Orbit setup code") }
 
             app.wizard { it.onQrImage(qr(payload)) }
-            app.await("review opens without connecting") { it.findViewWithTag<View>("token") != null }
+            app.trust()
             assertEquals(0, server.requestCount)
+            app.onActivity { assertTrue(it.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0) }
+
+            // Accessibility never hears the value, even while it is shown.
+            app.wizard { it.findViewWithTag<EditText>("token").setText("typed-secret") }
+            app.click("show_token")
+            app.wizard {
+                val node = it.findViewWithTag<EditText>("token").createAccessibilityNodeInfo()
+                assertEquals("Token entered", node.text.toString())
+                assertTrue(node.isPassword)
+            }
+
+            // Leaving the app drops what was typed.
+            app.moveToState(Lifecycle.State.CREATED)
+            app.moveToState(Lifecycle.State.RESUMED)
+            app.wizard { assertEquals("", it.findViewWithTag<EditText>("token").text.toString()) }
+            assertNull(vault.getSecret(SecretKeys.GATEWAY_TOKEN))
 
             app.enterToken("two words")
             app.wizard { assertTrue(it.findViewWithTag<EditText>("token").error != null) }
@@ -130,6 +163,14 @@ class OnboardingInstrumentedTest {
             app.enterToken("stale-token")
             app.await("rejected token returns to the field") { it.textOf("error").startsWith("This bearer token was not accepted") }
             assertNull(vault.getSecret(SecretKeys.GATEWAY_TOKEN))
+
+            // Nobody answers: the address is kept, the token is not.
+            serverOnline = false
+            app.enterToken("unverified-token")
+            app.await("saved offline") { it.textOf("test_status").contains("The token was not stored") }
+            assertNull(vault.getSecret(SecretKeys.GATEWAY_TOKEN))
+            serverOnline = true
+            app.click("edit")
 
             app.enterToken("good-token")
             app.await("connected") { it.textOf("test_status").startsWith("Gateway connected") }

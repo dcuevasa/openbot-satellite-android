@@ -54,6 +54,7 @@ import ai.openbot.satellite.feature.kiosk.VoiceServiceStartTrigger
 import ai.openbot.satellite.feature.openbot.AndroidKeystoreSecretStore
 import ai.openbot.satellite.feature.openbot.PairingConfig
 import ai.openbot.satellite.feature.openbot.PairingConfigParser
+import ai.openbot.satellite.feature.openbot.PairingError
 import ai.openbot.satellite.feature.openbot.PairingStore
 import ai.openbot.satellite.feature.openbot.SecretVault
 import ai.openbot.satellite.onboarding.GatewayStatus
@@ -99,17 +100,6 @@ import android.widget.Toast
 private const val REQUEST_CODE_WIZARD_MIC = 4101
 private const val REQUEST_CODE_WIZARD_CAMERA = 4102
 private const val REQUEST_CODE_WIZARD_CONFIG = 4103
-
-private fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray {
-    val out = java.io.ByteArrayOutputStream()
-    val chunk = ByteArray(8192)
-    while (out.size() < limit) {
-        val n = read(chunk, 0, minOf(chunk.size, limit - out.size()))
-        if (n < 0) break
-        out.write(chunk, 0, n)
-    }
-    return out.toByteArray()
-}
 
 private val ENDPOINT_URL_KEYS = setOf(
     HubSettingKeys.GATEWAY_WS_URL,
@@ -342,10 +332,17 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
                 ?.let { PairingConfig(null, it, saved.openAiBaseUrl.ifBlank { null }) }
         }
 
-        override fun applyPairing(settings: Map<String, String>, token: String) {
+        override fun currentGatewayUrl() =
+            HubBackendSettings.fromModuleSettings(ambientHostView.currentPreferences().moduleSettings).gatewayWsUrl
+
+        override fun applyPairing(settings: Map<String, String>) {
             settings.forEach { (key, value) -> ambientHostView.updatePreferenceFromExtension(key, value) }
-            // Reconnects a running voice service with the new token.
-            VoiceSatelliteService.saveSecret(SecretKeys.GATEWAY_TOKEN, token, ambientHostView.currentPreferences())
+            // Reconnects a running voice service with whatever the vault now holds.
+            VoiceSatelliteService.saveSecret(
+                SecretKeys.GATEWAY_TOKEN,
+                secretStore.getSecret(SecretKeys.GATEWAY_TOKEN).orEmpty(),
+                ambientHostView.currentPreferences()
+            )
         }
 
         override fun requestHomeRole() = this@MainActivity.requestHomeRole()
@@ -436,11 +433,13 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
     }
 
     override fun onPause() {
+        wizard?.onHostPause()
         isActivityResumed = false
         super.onPause()
     }
 
     override fun onStop() {
+        wizard?.onHostStop()
         ambientHostView.onHostStop()
         powerThermalMonitor.stop()
         VoiceSatelliteService.removeVoiceEventListener(voiceEventListener)
@@ -485,12 +484,14 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQUEST_CODE_WIZARD_CONFIG) {
-            val uri = data?.data?.takeIf { resultCode == RESULT_OK } ?: return
-            // One byte over the limit is enough for the parser to refuse the file.
-            val bytes = runCatching {
-                contentResolver.openInputStream(uri)?.use { it.readNBytesCompat(PairingConfigParser.MAX_FILE_BYTES + 1) }
-            }.getOrNull()
-            wizard?.onConfigFile(bytes)
+            val uri = data?.data?.takeIf { resultCode == RESULT_OK && it.scheme == "content" } ?: return
+            // Read once; the parser refuses anything past the cap. No persistent permission is taken.
+            Thread {
+                val bytes = runCatching {
+                    contentResolver.openInputStream(uri)?.use { PairingConfigParser.readCapped(it) }
+                }.getOrNull()
+                runOnUiThread { wizard?.onConfigFile(bytes) }
+            }.start()
             return
         }
         if (requestCode == REQUEST_CODE_HOME_ROLE) {
@@ -692,22 +693,45 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
     }
 
     /** Refuses cleartext URLs that leave the LAN; host names are resolved off the main thread. */
-    private fun saveEndpointUrl(key: String, url: String) {
+    private fun saveEndpointUrl(key: String, typed: String) {
+        val schemes = if (key == HubSettingKeys.GATEWAY_WS_URL) listOf("ws", "wss") else listOf("http", "https")
+        val url = if (typed.isBlank()) "" else PairingConfigParser.normalizeUrl(typed.trim(), schemes)
+        if (url == null) {
+            Toast.makeText(this, "Not saved. ${PairingError.INVALID_URL.message}", Toast.LENGTH_LONG).show()
+            ambientHostView.refreshCustomizationDrawer()
+            return
+        }
         if (!CleartextPolicy.isCleartext(url)) {
-            ambientHostView.updatePreferenceFromExtension(key, url)
+            applyEndpointUrl(key, url)
             return
         }
         Thread {
             val error = CleartextPolicy.errorFor(url)
             runOnUiThread {
                 if (error == null) {
-                    ambientHostView.updatePreferenceFromExtension(key, url)
+                    applyEndpointUrl(key, url)
                 } else {
                     Toast.makeText(this, "Not saved. $error", Toast.LENGTH_LONG).show()
                 }
                 ambientHostView.refreshCustomizationDrawer()
             }
         }.start()
+    }
+
+    private fun applyEndpointUrl(key: String, url: String) {
+        if (key == HubSettingKeys.GATEWAY_WS_URL) {
+            val moduleSettings = ambientHostView.currentPreferences().moduleSettings
+            val previous = HubBackendSettings.fromModuleSettings(moduleSettings).gatewayWsUrl
+            // A stored token never follows the Gateway to a different origin.
+            if (previous.isNotBlank() && PairingConfigParser.origin(previous) != PairingConfigParser.origin(url) &&
+                secretStore.getSecret(SecretKeys.GATEWAY_TOKEN) != null
+            ) {
+                secretStore.putSecret(SecretKeys.GATEWAY_TOKEN, null)
+                VoiceSatelliteService.saveSecret(SecretKeys.GATEWAY_TOKEN, "", ambientHostView.currentPreferences())
+                Toast.makeText(this, "Gateway address changed: enter its token again.", Toast.LENGTH_LONG).show()
+            }
+        }
+        ambientHostView.updatePreferenceFromExtension(key, url)
     }
 
     // OrbitAmbientCallbacks
@@ -726,7 +750,11 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
                 val effectiveValues = currentValues.toMutableMap().apply {
                     putIfAbsent(HubSettingKeys.BACKEND_MODE, HubBackendMode.DEFAULT.id)
                     putIfAbsent(HaSettingKeys.ENABLED, "false")
-                    put(SecretKeys.GATEWAY_TOKEN, VoiceSatelliteService.maskedSecret(SecretKeys.GATEWAY_TOKEN))
+                    // Never a partial preview of the Gateway token.
+                    put(
+                        SecretKeys.GATEWAY_TOKEN,
+                        if (secretStore.getSecret(SecretKeys.GATEWAY_TOKEN) != null) "Stored in Keystore" else ""
+                    )
                     put(SecretKeys.OPENAI_API_KEY, VoiceSatelliteService.maskedSecret(SecretKeys.OPENAI_API_KEY))
                     put(SecretKeys.STT_API_KEY, VoiceSatelliteService.maskedSecret(SecretKeys.STT_API_KEY))
                     put(SecretKeys.LLM_API_KEY, VoiceSatelliteService.maskedSecret(SecretKeys.LLM_API_KEY))

@@ -8,6 +8,8 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -15,7 +17,9 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.net.InetAddress
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
@@ -36,7 +40,13 @@ enum class PairingError(val message: String) {
     UNSUPPORTED_KIND("This config includes an endpoint type not supported yet. Use a Gateway and optional API endpoint.")
 }
 
-data class PairingConfig(val name: String?, val gatewayUrl: String, val apiUrl: String?) {
+data class PairingConfig(
+    val name: String?,
+    val gatewayUrl: String,
+    val apiUrl: String?,
+    /** Claimed by the unsigned source: freshness only, not replay protection. */
+    val expiresAt: Instant? = null
+) {
     val cleartext: Boolean
         get() = CleartextPolicy.isCleartext(gatewayUrl) || apiUrl?.let(CleartextPolicy::isCleartext) == true
 
@@ -54,10 +64,26 @@ object PairingConfigParser {
     const val MAX_QR_BYTES = 8 * 1024
     const val MAX_FILE_BYTES = 64 * 1024
     private const val MAX_DEPTH = 8
+    private const val MAX_NAME = 128
+    private const val MAX_URL = 2048
+    private val ROOT_FIELDS = setOf("format", "version", "name", "expiresAt", "endpoints")
+    private val ENDPOINT_FIELDS = setOf("kind", "url")
     private val CREDENTIAL_NAMES = setOf(
         "token", "bearertoken", "authorization", "accesstoken", "access_token", "apikey", "api_key",
         "password", "secret", "key"
     )
+
+    /** Reads at most one byte past [maxBytes], whatever length the source claims. */
+    fun readCapped(input: InputStream, maxBytes: Int = MAX_FILE_BYTES): ByteArray {
+        val out = ByteArrayOutputStream()
+        val chunk = ByteArray(8192)
+        while (out.size() <= maxBytes) {
+            val n = input.read(chunk, 0, minOf(chunk.size, maxBytes + 1 - out.size()))
+            if (n < 0) break
+            out.write(chunk, 0, n)
+        }
+        return out.toByteArray()
+    }
 
     fun parse(bytes: ByteArray, maxBytes: Int = MAX_FILE_BYTES, now: Instant = Instant.now()): PairingResult {
         if (bytes.isEmpty() || bytes.size > maxBytes) return reject(PairingError.INVALID)
@@ -72,17 +98,25 @@ object PairingConfigParser {
         if (tooDeep(text)) return reject(PairingError.INVALID)
         val root = runCatching { Json.parseToJsonElement(text) as? JsonObject }.getOrNull()
             ?: return reject(PairingError.INVALID)
-        if (hasCredential(root) || root.string("format") != "openbot.orbit.pair") return reject(PairingError.INVALID)
+        if (hasDuplicateKeys(text) || hasCredential(root) || root.string("format") != "openbot.orbit.pair") {
+            return reject(PairingError.INVALID)
+        }
 
         val version = (root["version"] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toIntOrNull()
             ?: return reject(PairingError.INVALID)
         if (version != 1) return reject(PairingError.UNSUPPORTED_VERSION)
-        if ("name" in root && root.string("name") == null) return reject(PairingError.INVALID)
+        if (!ROOT_FIELDS.containsAll(root.keys)) return reject(PairingError.INVALID)
+        val name = root.string("name")
+        if ("name" in root && (name == null || name.length > MAX_NAME || name.any(::isHiddenCharacter))) {
+            return reject(PairingError.INVALID)
+        }
+        var expiresAt: Instant? = null
         if ("expiresAt" in root) {
             val stamp = root.string("expiresAt")?.takeIf { it.endsWith("Z") }
             val expiry = stamp?.let { runCatching { Instant.parse(it) }.getOrNull() }
                 ?: return reject(PairingError.INVALID)
             if (!expiry.isAfter(now)) return reject(PairingError.EXPIRED)
+            expiresAt = expiry
         }
 
         val endpoints = root["endpoints"] as? JsonArray ?: return reject(PairingError.INVALID)
@@ -92,13 +126,14 @@ object PairingConfigParser {
             val endpoint = element as? JsonObject ?: return reject(PairingError.INVALID)
             val kind = endpoint.string("kind") ?: return reject(PairingError.INVALID)
             if (kind != "gateway" && kind != "api") return reject(PairingError.UNSUPPORTED_KIND)
+            if (!ENDPOINT_FIELDS.containsAll(endpoint.keys)) return reject(PairingError.INVALID)
             val url = endpoint.string("url") ?: return reject(PairingError.INVALID_URL)
             val schemes = if (kind == "gateway") listOf("ws", "wss") else listOf("http", "https")
             val normalized = normalizeUrl(url, schemes) ?: return reject(PairingError.INVALID_URL)
             if (urls.put(kind, normalized) != null) return reject(PairingError.INVALID)
         }
         val gateway = urls["gateway"] ?: return reject(PairingError.INVALID)
-        return PairingResult.Valid(PairingConfig(root.string("name")?.take(60), gateway, urls["api"]))
+        return PairingResult.Valid(PairingConfig(name, gateway, urls["api"], expiresAt))
     }
 
     /** Blocking DNS lookups: call off the main thread. */
@@ -114,17 +149,60 @@ object PairingConfigParser {
         .replaceFirst(Regex("^wss://", RegexOption.IGNORE_CASE), "https://")
         .toHttpUrlOrNull()
 
+    /**
+     * The one URL rule for imported and typed endpoints. Returns the canonical stored form
+     * (lower-case ASCII or punycode host, default port removed) or null. Neither endpoint
+     * contract uses a query string, so none is accepted.
+     */
     fun normalizeUrl(raw: String, schemes: List<String>): String? {
-        if (raw.length > 2048 || raw.any { it.isWhitespace() || it.isISOControl() || it == '\\' }) return null
+        if (raw.length > MAX_URL || raw.any { it.isWhitespace() || isHiddenCharacter(it) || it == '\\' }) return null
         val scheme = raw.substringBefore("://", "").lowercase()
         if (scheme !in schemes) return null
         val rest = raw.substring(scheme.length + 3)
         val authority = rest.takeWhile { it != '/' && it != '?' && it != '#' }
-        if (authority.isEmpty() || '@' in authority || '#' in rest) return null
-        val normalized = "$scheme://$rest"
-        val parsed = httpUrl(normalized) ?: return null
-        if (parsed.queryParameterNames.any { it.lowercase() in CREDENTIAL_NAMES }) return null
-        return normalized
+        if (authority.isEmpty() || '@' in authority || '#' in rest || '?' in rest) return null
+        val parsed = httpUrl("$scheme://$rest") ?: return null
+        return "$scheme://" + parsed.toString().substringAfter("://")
+    }
+
+    /** scheme://host[:port] of a valid URL, for display and same-origin checks. */
+    fun origin(url: String): String? {
+        val parsed = httpUrl(url.trim()) ?: return null
+        val host = if (':' in parsed.host) "[${parsed.host}]" else parsed.host
+        val port = if (parsed.port == HttpUrl.defaultPort(parsed.scheme)) "" else ":${parsed.port}"
+        return url.trim().substringBefore("://").lowercase() + "://" + host + port
+    }
+
+    private fun isHiddenCharacter(c: Char) = c.isISOControl() || c.category == CharCategory.FORMAT ||
+        c.category == CharCategory.LINE_SEPARATOR || c.category == CharCategory.PARAGRAPH_SEPARATOR
+
+    /** The JSON library keeps the last of two equal keys, so look for repeats in the source text. */
+    private fun hasDuplicateKeys(text: String): Boolean {
+        val scopes = ArrayList<HashSet<String>?>()
+        var i = 0
+        while (i < text.length) {
+            when (text[i]) {
+                '{' -> scopes.add(HashSet())
+                '[' -> scopes.add(null)
+                '}', ']' -> scopes.removeLastOrNull()
+                '"' -> {
+                    var end = i + 1
+                    while (end < text.length && text[end] != '"') end += if (text[end] == '\\') 2 else 1
+                    var next = end + 1
+                    while (next < text.length && text[next].isWhitespace()) next++
+                    val keys = scopes.lastOrNull()
+                    if (next < text.length && text[next] == ':' && keys != null) {
+                        val key = runCatching {
+                            (Json.parseToJsonElement(text.substring(i, end + 1)) as JsonPrimitive).content
+                        }.getOrNull()
+                        if (key == null || !keys.add(key)) return true
+                    }
+                    i = end
+                }
+            }
+            i++
+        }
+        return false
     }
 
     private fun reject(error: PairingError) = PairingResult.Rejected(error)
@@ -161,29 +239,37 @@ object PairingStore {
     fun cleanToken(raw: String): String? =
         raw.trim().takeIf { t -> t.length in 1..4096 && t.all { it.code in 0x21..0x7E } }
 
-    /** True when saving would drop API keys that belong to a different, previously set API host. */
-    fun replacesApiHost(previousApiUrl: String, config: PairingConfig): Boolean {
-        val previous = PairingConfigParser.httpUrl(previousApiUrl.trim())?.host ?: return false
-        return previous != config.apiUrl?.let(PairingConfigParser::httpUrl)?.host
+    /** True when saving would drop API keys that belong to a different, previously set API origin. */
+    fun replacesApiOrigin(previousApiUrl: String, config: PairingConfig): Boolean {
+        val previous = PairingConfigParser.origin(previousApiUrl) ?: return false
+        return previous != config.apiUrl?.let(PairingConfigParser::origin)
     }
 
     /**
-     * Writes the secrets and returns the settings to apply. Keys saved for another API host are
-     * removed so an imported config cannot collect them, and the Gateway token is reused for the
-     * API only when both are on the same host.
+     * Second phase of pairing, after the probe. The candidate token is stored only if the Gateway
+     * accepted it. Returns the settings to apply, or null when the token was refused.
+     * A stored token or key never follows an endpoint to a different origin.
      */
-    fun save(config: PairingConfig, token: String, previousApiUrl: String, vault: SecretVault): Map<String, String> {
-        if (replacesApiHost(previousApiUrl, config)) {
+    fun commit(
+        config: PairingConfig,
+        result: PairingProbeResult,
+        token: String,
+        previousGatewayUrl: String,
+        previousApiUrl: String,
+        vault: SecretVault
+    ): Map<String, String>? {
+        if (result == PairingProbeResult.TOKEN_REJECTED) {
+            forget(token, vault)
+            return null
+        }
+        if (PairingConfigParser.origin(previousGatewayUrl) != PairingConfigParser.origin(config.gatewayUrl)) {
+            vault.putSecret(SecretKeys.GATEWAY_TOKEN, null)
+        }
+        if (replacesApiOrigin(previousApiUrl, config)) {
             listOf(SecretKeys.OPENAI_API_KEY, SecretKeys.STT_API_KEY, SecretKeys.LLM_API_KEY, SecretKeys.TTS_API_KEY)
                 .forEach { vault.putSecret(it, null) }
         }
-        vault.putSecret(SecretKeys.GATEWAY_TOKEN, token)
-        val apiHost = config.apiUrl?.let(PairingConfigParser::httpUrl)?.host
-        if (apiHost != null && apiHost == PairingConfigParser.httpUrl(config.gatewayUrl)?.host &&
-            !vault.hasSecret(SecretKeys.OPENAI_API_KEY)
-        ) {
-            vault.putSecret(SecretKeys.OPENAI_API_KEY, token)
-        }
+        if (result == PairingProbeResult.CONNECTED) vault.putSecret(SecretKeys.GATEWAY_TOKEN, token)
         return linkedMapOf(
             HubSettingKeys.PER_STAGE_OVERRIDES_ENABLED to "false",
             HubSettingKeys.GATEWAY_WS_URL to config.gatewayUrl,
@@ -192,17 +278,15 @@ object PairingStore {
         )
     }
 
-    /** Removes a token the server refused, including its copy used for the API. */
+    /** Removes the stored token if it is the one the server refused. */
     fun forget(token: String, vault: SecretVault) {
-        listOf(SecretKeys.GATEWAY_TOKEN, SecretKeys.OPENAI_API_KEY)
-            .filter { vault.getSecret(it) == token }
-            .forEach { vault.putSecret(it, null) }
+        if (vault.getSecret(SecretKeys.GATEWAY_TOKEN) == token) vault.putSecret(SecretKeys.GATEWAY_TOKEN, null)
     }
 }
 
 enum class PairingProbeResult { CONNECTED, TOKEN_REJECTED, UNREACHABLE }
 
-/** One real WebSocket upgrade against the Gateway; nothing else counts as connected. */
+/** One real round trip: upgrade with the token, send `hello`, and require `auth.ok`. */
 object PairingProbe {
     suspend fun probe(
         client: OkHttpClient,
@@ -219,8 +303,35 @@ object PairingProbe {
             val request = Request.Builder().url(gatewayUrl).header("Authorization", "Bearer $token").build()
             scoped.newWebSocket(request, object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
-                    result.complete(PairingProbeResult.CONNECTED)
+                    webSocket.send(
+                        GatewayEnvelopeCodec.encode(
+                            type = "hello",
+                            deviceId = HubBackendSettings.DEFAULT_DEVICE_ID,
+                            seq = 1L,
+                            payload = buildJsonObject {
+                                put("room", "ORBIT")
+                                put("last_seq", 0L)
+                                put("client", "openbot-satellite-android")
+                            }
+                        )
+                    )
+                }
+
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    when (GatewayEnvelopeCodec.decode(text)?.type) {
+                        "auth.ok" -> result.complete(PairingProbeResult.CONNECTED)
+                        "auth.error" -> result.complete(PairingProbeResult.TOKEN_REJECTED)
+                        else -> return
+                    }
                     webSocket.close(1000, "pairing_probe")
+                }
+
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    result.complete(
+                        if (code == 4001 || code == 4003) PairingProbeResult.TOKEN_REJECTED
+                        else PairingProbeResult.UNREACHABLE
+                    )
+                    webSocket.close(1000, null)
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -234,6 +345,11 @@ object PairingProbe {
             if (error !is IllegalArgumentException && error !is IOException) throw error
             return PairingProbeResult.UNREACHABLE
         }
-        return withTimeoutOrNull(timeoutMs) { result.await() } ?: PairingProbeResult.UNREACHABLE.also { socket.cancel() }
+        return try {
+            withTimeoutOrNull(timeoutMs) { result.await() } ?: PairingProbeResult.UNREACHABLE
+        } finally {
+            // Also runs when the caller is cancelled; harmless after a clean close has started.
+            if (!result.isCompleted) socket.cancel()
+        }
     }
 }
