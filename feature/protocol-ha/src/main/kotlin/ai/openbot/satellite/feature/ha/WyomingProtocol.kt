@@ -719,6 +719,50 @@ internal data class WyomingAudioFormat(val rateHz: Int, val channels: Int) {
 }
 
 /**
+ * Runs one outbound Wyoming operation under an absolute deadline. A per-read timeout alone lets
+ * a hostile endpoint keep the connection alive forever, so a watchdog closes the socket.
+ */
+internal object WyomingOutbound {
+    const val MAX_AUDIO_BYTES = 8 * 1024 * 1024
+    const val MAX_REPLY_EVENTS = 1_000
+    const val MAX_TRANSCRIPT_CHARS = 8_192
+
+    private val watchdog = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "orbit-wyoming-watchdog").apply { isDaemon = true }
+    }
+
+    fun <T> use(
+        endpoint: WyomingHostPort,
+        deadlineMs: Long,
+        block: (InputStream, OutputStream) -> T
+    ): T {
+        val socket = Socket()
+        val expired = AtomicBoolean(false)
+        val timer = watchdog.schedule(
+            {
+                expired.set(true)
+                runCatching { socket.close() }
+            },
+            deadlineMs,
+            TimeUnit.MILLISECONDS
+        )
+        try {
+            socket.connect(InetSocketAddress(endpoint.host, endpoint.port), minOf(5_000L, deadlineMs).toInt())
+            socket.soTimeout = deadlineMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            val result = block(BufferedInputStream(socket.getInputStream()), BufferedOutputStream(socket.getOutputStream()))
+            if (expired.get()) throw IOException("Wyoming operation exceeded its deadline.")
+            return result
+        } catch (err: Exception) {
+            if (expired.get()) throw IOException("Wyoming operation exceeded its deadline.", err)
+            throw err
+        } finally {
+            timer.cancel(false)
+            runCatching { socket.close() }
+        }
+    }
+}
+
+/**
  * Connectivity prober sending Wyoming `describe` and validating `info` reply.
  */
 object WyomingEndpointProber {
@@ -726,19 +770,14 @@ object WyomingEndpointProber {
         withContext(Dispatchers.IO) {
             val started = System.currentTimeMillis()
             runCatching {
-                Socket().use { socket ->
-                    socket.connect(InetSocketAddress(endpoint.host, endpoint.port), timeoutMs.toInt())
-                    socket.soTimeout = timeoutMs.toInt()
-                    val out = BufferedOutputStream(socket.getOutputStream())
-                    val input = BufferedInputStream(socket.getInputStream())
+                WyomingOutbound.use(endpoint, timeoutMs) { input, out ->
                     WyomingEventCodec.writeEvent(out, WyomingEvent("describe"))
                     val reply = WyomingEventCodec.readEvent(input)
-                        ?: return@withContext false to "Wyoming ${endpoint.host}:${endpoint.port}: EOF"
                     val elapsed = System.currentTimeMillis() - started
-                    if (reply.type == "info") {
-                        true to "Wyoming ${endpoint.host}:${endpoint.port}: OK info (${elapsed}ms)"
-                    } else {
-                        false to "Wyoming ${endpoint.host}:${endpoint.port}: unexpected '${reply.type}'"
+                    when (reply?.type) {
+                        "info" -> true to "Wyoming ${endpoint.host}:${endpoint.port}: OK info (${elapsed}ms)"
+                        null -> false to "Wyoming ${endpoint.host}:${endpoint.port}: EOF"
+                        else -> false to "Wyoming ${endpoint.host}:${endpoint.port}: unexpected '${reply.type}'"
                     }
                 }
             }.getOrElse { err ->
@@ -752,7 +791,7 @@ object WyomingEndpointProber {
  */
 class WyomingSttClient(
     private val endpointProvider: () -> WyomingHostPort?,
-    private val timeoutMs: Long = 15_000L
+    private val deadlineMs: Long = 20_000L
 ) : SttProvider {
     override val providerId: String = "wyoming_stt"
     override val protocol: BackendProtocol = BackendProtocol.WYOMING
@@ -761,55 +800,42 @@ class WyomingSttClient(
         withContext(Dispatchers.IO) {
             val endpoint = endpointProvider() ?: throw IOException("Wyoming STT endpoint not configured.")
             val clip = WyomingWavHelper.decodeWavOrPcm(pcm16kMono, defaultSampleRateHz = 16_000)
-            Socket().use { socket ->
-                socket.connect(InetSocketAddress(endpoint.host, endpoint.port), 5_000)
-                socket.soTimeout = timeoutMs.toInt()
-                val out = BufferedOutputStream(socket.getOutputStream())
-                val input = BufferedInputStream(socket.getInputStream())
-
+            if (clip.pcm16Le.size > WyomingOutbound.MAX_AUDIO_BYTES) throw IOException("Utterance too large.")
+            WyomingOutbound.use(endpoint, deadlineMs) { input, out ->
+                val format = buildJsonObject {
+                    put("rate", clip.sampleRateHz)
+                    put("width", 2)
+                    put("channels", clip.channels)
+                }
                 val transcribeData = buildJsonObject {
                     if (!languageTag.isNullOrBlank()) put("language", languageTag)
                 }
                 WyomingEventCodec.writeEvent(out, WyomingEvent("transcribe", data = transcribeData))
-                WyomingEventCodec.writeEvent(
-                    out,
-                    WyomingEvent(
-                        "audio-start",
-                        data = buildJsonObject {
-                            put("rate", clip.sampleRateHz)
-                            put("width", 2)
-                            put("channels", clip.channels)
-                        }
-                    )
-                )
+                WyomingEventCodec.writeEvent(out, WyomingEvent("audio-start", data = format))
                 var off = 0
                 while (off < clip.pcm16Le.size) {
                     val end = minOf(clip.pcm16Le.size, off + 2048)
                     WyomingEventCodec.writeEvent(
                         out,
-                        WyomingEvent(
-                            "audio-chunk",
-                            data = buildJsonObject {
-                                put("rate", clip.sampleRateHz)
-                                put("width", 2)
-                                put("channels", clip.channels)
-                            },
-                            payload = clip.pcm16Le.copyOfRange(off, end)
-                        )
+                        WyomingEvent("audio-chunk", data = format, payload = clip.pcm16Le.copyOfRange(off, end))
                     )
                     off = end
                 }
                 WyomingEventCodec.writeEvent(out, WyomingEvent("audio-stop"))
 
-                while (true) {
+                var received = 0L
+                repeat(WyomingOutbound.MAX_REPLY_EVENTS) {
                     val ev = WyomingEventCodec.readEvent(input)
                         ?: throw IOException("Wyoming STT closed before transcript.")
+                    received += (ev.payload?.size ?: 0) + ev.data.toString().length
+                    if (received > WyomingOutbound.MAX_AUDIO_BYTES) throw IOException("Wyoming STT reply too large.")
                     if (ev.type == "transcript") {
-                        return@withContext ev.data["text"]?.jsonPrimitive?.content.orEmpty()
+                        val text = ev.data["text"]?.jsonPrimitive?.content.orEmpty()
+                        return@use text.take(WyomingOutbound.MAX_TRANSCRIPT_CHARS)
                     }
                 }
+                throw IOException("Wyoming STT sent too many events without a transcript.")
             }
-            ""
         }
 }
 
@@ -818,7 +844,7 @@ class WyomingSttClient(
  */
 class WyomingTtsClient(
     private val endpointProvider: () -> WyomingHostPort?,
-    private val timeoutMs: Long = 15_000L
+    private val deadlineMs: Long = 30_000L
 ) : TtsProvider {
     override val providerId: String = "wyoming_tts"
     override val protocol: BackendProtocol = BackendProtocol.WYOMING
@@ -826,12 +852,7 @@ class WyomingTtsClient(
     override suspend fun synthesizePcm(text: String, voiceId: String?): ByteArray =
         withContext(Dispatchers.IO) {
             val endpoint = endpointProvider() ?: throw IOException("Wyoming TTS endpoint not configured.")
-            Socket().use { socket ->
-                socket.connect(InetSocketAddress(endpoint.host, endpoint.port), 5_000)
-                socket.soTimeout = timeoutMs.toInt()
-                val out = BufferedOutputStream(socket.getOutputStream())
-                val input = BufferedInputStream(socket.getInputStream())
-
+            WyomingOutbound.use(endpoint, deadlineMs) { input, out ->
                 val data = buildJsonObject {
                     put("text", text)
                     if (!voiceId.isNullOrBlank()) {
@@ -840,22 +861,28 @@ class WyomingTtsClient(
                 }
                 WyomingEventCodec.writeEvent(out, WyomingEvent("synthesize", data = data))
 
-                var sampleRate = 22_050
-                var channels = 1
+                var format = WyomingAudioFormat(22_050, 1)
                 val pcmOut = ByteArrayOutputStream()
                 while (true) {
                     val ev = WyomingEventCodec.readEvent(input) ?: break
                     when (ev.type) {
                         "audio-start" -> {
-                            sampleRate = ev.data["rate"]?.jsonPrimitive?.intOrNull ?: 22_050
-                            channels = ev.data["channels"]?.jsonPrimitive?.intOrNull ?: 1
+                            if (pcmOut.size() > 0) throw IOException("Wyoming TTS changed format mid-stream.")
+                            format = WyomingAudioFormat.from(ev)
+                                ?: throw IOException("Unsupported Wyoming TTS audio format.")
                         }
-                        "audio-chunk" -> ev.payload?.let { pcmOut.write(it) }
+                        "audio-chunk" -> ev.payload?.let {
+                            if (pcmOut.size() + it.size > format.maxBytes) {
+                                throw IOException("Wyoming TTS audio exceeded its limit.")
+                            }
+                            pcmOut.write(it)
+                        }
                         "audio-stop" -> break
                     }
                 }
                 val pcm = pcmOut.toByteArray()
-                if (pcm.isEmpty()) ByteArray(0) else WyomingWavHelper.encodePcm16MonoWav(pcm, sampleRate, channels)
+                if (pcm.isEmpty()) ByteArray(0)
+                else WyomingWavHelper.encodePcm16MonoWav(pcm, format.rateHz, format.channels)
             }
         }
 }
