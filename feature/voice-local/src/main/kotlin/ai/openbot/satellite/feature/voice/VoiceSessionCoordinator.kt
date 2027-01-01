@@ -1,5 +1,6 @@
 package ai.openbot.satellite.feature.voice
 
+import ai.openbot.satellite.core.contracts.LiveVoiceStream
 import ai.openbot.satellite.core.contracts.AssistantSessionState
 import ai.openbot.satellite.core.contracts.BundledWakeWord
 import ai.openbot.satellite.core.contracts.WakeWordPolicy
@@ -185,6 +186,18 @@ interface VoiceTurnDelegate {
         listenDurationMs: Long,
         activeWakePhrase: String
     )
+
+    /** Called at wake, on the capture thread. Return a stream to receive the microphone audio live. */
+    fun openLiveStream(activeWakePhrase: String): LiveVoiceStream? = null
+
+    /** Replaces [onUtteranceCaptured] for a turn that was streamed live; [stream] is already ended. */
+    fun onStreamedUtterance(
+        turnToken: Long,
+        stream: LiveVoiceStream,
+        pcm16kSamples: ShortArray,
+        listenDurationMs: Long,
+        activeWakePhrase: String
+    ) = onUtteranceCaptured(turnToken, pcm16kSamples, listenDurationMs, activeWakePhrase)
 }
 
 interface VoiceCoordinatorListener {
@@ -245,6 +258,7 @@ class VoiceSessionCoordinator(
     @Volatile var turnDelegate: VoiceTurnDelegate? = null
     @Volatile private var externalSpeakerStop: (() -> Unit)? = null
     @Volatile private var pendingFollowUpWake: Boolean = false
+    @Volatile private var liveStream: LiveVoiceStream? = null
 
     /**
      * Processes one sequential 16 kHz PCM chunk from the single-owner capture loop.
@@ -349,6 +363,7 @@ class VoiceSessionCoordinator(
     fun switchWakeWord(next: BundledWakeWord): Boolean {
         if (activeWakeWord == next) return false
         activeWakeWord = next
+        cancelLiveStream()
         preRollBuffer.clear()
         utteranceLength = 0
         endOfSpeechDetector.reset()
@@ -451,6 +466,7 @@ class VoiceSessionCoordinator(
     fun cancelActiveTurn(notifyIdle: Boolean = true) {
         val wasActive = sessionState != AssistantSessionState.IDLE
         activeSpeakToken++
+        cancelLiveStream()
         externalSpeakerStop?.invoke()
         externalSpeakerStop = null
         if (sessionState == AssistantSessionState.SPEAKING || sessionState == AssistantSessionState.ANNOUNCING) {
@@ -477,6 +493,8 @@ class VoiceSessionCoordinator(
         sessionState = AssistantSessionState.WAKE_DETECTED
         stateEnteredAtMs = nowMs
         listener.onWakeDetected(phrase, probability)
+        cancelLiveStream()
+        liveStream = turnDelegate?.openLiveStream(phrase)?.also { it.write(utteranceBuffer, utteranceLength) }
         listener.onSessionStateChanged(AssistantSessionState.WAKE_DETECTED, "“$phrase”")
     }
 
@@ -487,9 +505,16 @@ class VoiceSessionCoordinator(
         sessionState = AssistantSessionState.THINKING
         stateEnteredAtMs = nowMs
         val delegate = turnDelegate
+        val stream = liveStream
+        liveStream = null
         if (delegate != null) {
             listener.onSessionStateChanged(AssistantSessionState.THINKING, "Working on it…")
-            delegate.onUtteranceCaptured(token, captured, listenDurationMs, activeWakeWord.displayPhrase)
+            if (stream != null) {
+                stream.end()
+                delegate.onStreamedUtterance(token, stream, captured, listenDurationMs, activeWakeWord.displayPhrase)
+            } else {
+                delegate.onUtteranceCaptured(token, captured, listenDurationMs, activeWakeWord.displayPhrase)
+            }
             return
         }
         listener.onSessionStateChanged(AssistantSessionState.THINKING, "Processing locally…")
@@ -513,8 +538,14 @@ class VoiceSessionCoordinator(
         }
     }
 
+    private fun cancelLiveStream() {
+        liveStream?.cancel()
+        liveStream = null
+    }
+
     private fun returnToIdle(resetUtterance: Boolean) {
         activeSpeakToken++
+        cancelLiveStream()
         if (resetUtterance) utteranceLength = 0
         smoothedRms = 0f
         endOfSpeechDetector.reset()
@@ -528,6 +559,7 @@ class VoiceSessionCoordinator(
         val copy = minOf(space, count)
         System.arraycopy(src, 0, utteranceBuffer, utteranceLength, copy)
         utteranceLength += copy
+        liveStream?.write(src, copy)
     }
 
     companion object {

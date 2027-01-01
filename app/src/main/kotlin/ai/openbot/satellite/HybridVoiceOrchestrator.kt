@@ -8,6 +8,7 @@ import ai.openbot.satellite.core.contracts.HaAssistOutcome
 import ai.openbot.satellite.core.contracts.HaEntityTileState
 import ai.openbot.satellite.core.contracts.HaInboundAnnouncement
 import ai.openbot.satellite.core.contracts.HaIntegrationLinkState
+import ai.openbot.satellite.core.contracts.LiveVoiceStream
 import ai.openbot.satellite.feature.ambient.AgendaItemFeed
 import ai.openbot.satellite.feature.ambient.AmbientUiPreferences
 import ai.openbot.satellite.feature.ambient.ForecastInterval
@@ -387,6 +388,65 @@ class HybridVoiceOrchestrator(
             onComplete(finalReport)
         }
     }
+
+    override fun openLiveStream(activeWakePhrase: String): LiveVoiceStream? =
+        haCoordinator.openLiveVoiceStream(activeWakePhrase)
+
+    override fun onStreamedUtterance(
+        turnToken: Long,
+        stream: LiveVoiceStream,
+        pcm16kSamples: ShortArray,
+        listenDurationMs: Long,
+        activeWakePhrase: String
+    ) {
+        lastActiveTurnToken.set(turnToken)
+        scope.launch {
+            val result = stream.awaitResult()
+            if (lastActiveTurnToken.get() != turnToken) return@launch
+            if (!result.accepted) {
+                // Home Assistant never took the audio, so handling it here cannot repeat an action.
+                onUtteranceCaptured(turnToken, pcm16kSamples, listenDurationMs, activeWakePhrase)
+                return@launch
+            }
+            val clip = if (result.replyPcm16Le.isNotEmpty()) {
+                DecodedPcmClip(result.replyPcm16Le, result.replySampleRateHz, result.replyChannels)
+            } else {
+                result.replyMediaUrl?.let { fetchHaClip(it) }
+            }
+            val speaker: ((onDone: () -> Unit) -> Unit)? = clip?.let { audio ->
+                { onDone: () -> Unit ->
+                    remoteAudioPlayer.playAsync(audio) {
+                        onDone()
+                        stream.playbackFinished()
+                    }
+                }
+            }
+            if (speaker == null) stream.playbackFinished()
+            val reply = result.replyText?.takeIf { it.isNotBlank() }
+                ?: result.error?.let {
+                    "Home Assistant: " + CredentialRedactor.redact(it, secretVault.allKnownValues())
+                }
+                ?: "Sent to Home Assistant."
+            callbacks.onDelegatedReplyReady(
+                turnToken,
+                LocalTurnOutcome(
+                    promptSummary = result.transcript ?: activeWakePhrase,
+                    replyText = reply,
+                    sourceLabel = "HA Voice"
+                ),
+                speaker,
+                result.continueConversation
+            )
+        }
+    }
+
+    private fun fetchHaClip(url: String): DecodedPcmClip? = runCatching {
+        httpClient.newCall(Request.Builder().url(url).get().build()).execute().use { resp ->
+            if (!resp.isSuccessful) null
+            else PcmWavCodec.decodeWavOrPcm(resp.body?.bytes() ?: ByteArray(0), defaultSampleRateHz = 16_000)
+                .takeIf { it.pcm16Le.isNotEmpty() }
+        }
+    }.getOrNull()
 
     override fun onUtteranceCaptured(
         turnToken: Long,

@@ -2,6 +2,7 @@ package ai.openbot.satellite.feature.ha
 
 import ai.openbot.satellite.core.contracts.BackendProtocol
 import ai.openbot.satellite.core.contracts.HaInboundAnnouncement
+import ai.openbot.satellite.core.contracts.LiveVoiceStream
 import ai.openbot.satellite.core.contracts.SttProvider
 import ai.openbot.satellite.core.contracts.TtsProvider
 import kotlinx.coroutines.Dispatchers
@@ -32,6 +33,7 @@ import java.nio.ByteOrder
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
 
 data class WyomingEvent(
     val type: String,
@@ -312,10 +314,9 @@ class WyomingSatelliteServer(
         acceptThread = null
     }
 
-    fun sendWakeAndAudio(wakeWordName: String, pcm16kMono: ByteArray, sampleRateHz: Int = 16_000): Boolean {
-        val target = sessions.firstOrNull { it.isSatelliteActive } ?: sessions.firstOrNull() ?: return false
-        return target.streamWakeAndAudio(wakeWordName, pcm16kMono, sampleRateHz)
-    }
+    /** Starts a live utterance on a running Home Assistant satellite session, or returns null. */
+    fun openVoiceStream(wakeWordName: String, replyTimeoutMs: Long = 20_000L): LiveVoiceStream? =
+        sessions.firstOrNull { it.isSatelliteActive }?.openVoiceStream(wakeWordName, replyTimeoutMs)
 
     private fun acceptLoop(sock: ServerSocket) {
         while (running.get() && !sock.isClosed) {
@@ -350,6 +351,17 @@ class WyomingSatelliteServer(
         private var incomingRate: Int = 22_050
         private var incomingChannels: Int = 1
 
+        @Volatile
+        private var activeTurn: WyomingVoiceStream? = null
+
+        fun openVoiceStream(wakeWordName: String, replyTimeoutMs: Long): LiveVoiceStream {
+            activeTurn?.cancel()
+            val stream = WyomingVoiceStream(wakeWordName, replyTimeoutMs)
+            activeTurn = stream
+            stream.startSending()
+            return stream
+        }
+
         fun serve() {
             try {
                 socket.tcpNoDelay = true
@@ -364,6 +376,7 @@ class WyomingSatelliteServer(
                     logger("Wyoming session closed: ${err.javaClass.simpleName}")
                 }
             } finally {
+                activeTurn?.complete("Home Assistant disconnected")
                 if (isSatelliteActive) {
                     isSatelliteActive = false
                     delegate.onSatelliteRunStateChanged(false)
@@ -371,7 +384,28 @@ class WyomingSatelliteServer(
             }
         }
 
+        private fun handleTurnEvent(turn: WyomingVoiceStream, event: WyomingEvent): Boolean {
+            val text = event.data["text"]?.jsonPrimitive?.content
+            when (event.type) {
+                "transcript" -> turn.transcript = text
+                "synthesize" -> turn.replyText = text
+                "audio-start" -> {
+                    turn.replyRateHz = event.data["rate"]?.jsonPrimitive?.intOrNull ?: 22_050
+                    turn.replyChannels = event.data["channels"]?.jsonPrimitive?.intOrNull ?: 1
+                }
+                "audio-chunk" -> event.payload?.let { turn.appendReplyAudio(it) }
+                "audio-stop", "error" -> Unit
+                else -> return false
+            }
+            turn.accepted = true
+            if (event.type == "audio-stop") turn.complete()
+            if (event.type == "error") turn.complete(text ?: "Home Assistant pipeline error")
+            return true
+        }
+
         private fun handleEvent(event: WyomingEvent) {
+            val turn = activeTurn
+            if (turn != null && handleTurnEvent(turn, event)) return
             when (event.type) {
                 "describe" -> write(buildInfoEvent())
                 "run-satellite" -> {
@@ -422,50 +456,56 @@ class WyomingSatelliteServer(
             }
         }
 
-        fun streamWakeAndAudio(wakeWordName: String, pcm: ByteArray, sampleRateHz: Int): Boolean {
-            return runCatching {
+        inner class WyomingVoiceStream(
+            private val wakeWordName: String,
+            replyTimeoutMs: Long
+        ) : QueuedLiveVoiceStream(replyTimeoutMs) {
+            private val format = buildJsonObject {
+                put("rate", 16_000)
+                put("width", 2)
+                put("channels", 1)
+            }
+
+            override fun begin(): Boolean {
+                write(WyomingEvent("detection", buildJsonObject { put("name", wakeWordName) }))
                 write(
                     WyomingEvent(
-                        type = "detection",
-                        data = buildJsonObject {
-                            put("name", wakeWordName)
-                            put("timestamp", System.currentTimeMillis())
+                        "run-pipeline",
+                        buildJsonObject {
+                            put("start_stage", "asr")
+                            put("end_stage", "tts")
+                            put("restart_on_end", false)
                         }
                     )
                 )
                 write(WyomingEvent("streaming-started"))
-                write(
-                    WyomingEvent(
-                        type = "audio-start",
-                        data = buildJsonObject {
-                            put("rate", sampleRateHz)
-                            put("width", 2)
-                            put("channels", 1)
-                            put("timestamp", 0)
-                        }
-                    )
-                )
+                write(WyomingEvent("audio-start", format))
+                return true
+            }
+
+            override fun sendAudio(pcm: ByteArray) {
                 var offset = 0
-                val chunkBytes = 2048
                 while (offset < pcm.size) {
-                    val end = minOf(pcm.size, offset + chunkBytes)
-                    write(
-                        WyomingEvent(
-                            type = "audio-chunk",
-                            data = buildJsonObject {
-                                put("rate", sampleRateHz)
-                                put("width", 2)
-                                put("channels", 1)
-                            },
-                            payload = pcm.copyOfRange(offset, end)
-                        )
-                    )
+                    val end = minOf(pcm.size, offset + 2048)
+                    write(WyomingEvent("audio-chunk", format, pcm.copyOfRange(offset, end)))
                     offset = end
                 }
+            }
+
+            override fun sendEnd() {
                 write(WyomingEvent("audio-stop"))
                 write(WyomingEvent("streaming-stopped"))
-                true
-            }.getOrDefault(false)
+            }
+
+            override fun sendAbort() = sendEnd()
+
+            override fun onFinished() {
+                if (activeTurn === this) activeTurn = null
+            }
+
+            override fun playbackFinished() {
+                thread(isDaemon = true) { runCatching { write(WyomingEvent("played")) } }
+            }
         }
 
         private fun buildInfoEvent(): WyomingEvent {

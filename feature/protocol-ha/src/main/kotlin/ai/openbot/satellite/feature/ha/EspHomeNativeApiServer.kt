@@ -1,6 +1,7 @@
 package ai.openbot.satellite.feature.ha
 
 import ai.openbot.satellite.core.contracts.HaInboundAnnouncement
+import ai.openbot.satellite.core.contracts.LiveVoiceStream
 import ai.openbot.satellite.feature.ha.esphome.proto.DeviceCapabilitiesResponse
 import ai.openbot.satellite.feature.ha.esphome.proto.DeviceInfoResponse
 import ai.openbot.satellite.feature.ha.esphome.proto.DisconnectResponse
@@ -32,19 +33,20 @@ import ai.openbot.satellite.feature.ha.esphome.proto.VoiceAssistantEvent
 import ai.openbot.satellite.feature.ha.esphome.proto.VoiceAssistantEventResponse
 import ai.openbot.satellite.feature.ha.esphome.proto.VoiceAssistantRequest
 import ai.openbot.satellite.feature.ha.esphome.proto.VoiceAssistantRequestFlag
+import ai.openbot.satellite.feature.ha.esphome.proto.VoiceAssistantResponse
 import ai.openbot.satellite.feature.ha.esphome.proto.VoiceAssistantSetConfiguration
 import ai.openbot.satellite.feature.ha.esphome.proto.VoiceAssistantWakeWord
 import com.google.protobuf.ByteString
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.withTimeoutOrNull
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
-import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -111,14 +113,6 @@ data class EspHomeServerDeviceState(
     val batteryPercent: Float = 80f,
     val activeWakeWordId: String = "okay_nabu",
     val mediaState: MediaPlayerState = MediaPlayerState.MEDIA_PLAYER_STATE_IDLE
-)
-
-data class EspHomeVoiceTurnResult(
-    val transcript: String? = null,
-    val replyText: String? = null,
-    val ttsAudioPcm: ByteArray = ByteArray(0),
-    val errorCode: String? = null,
-    val errorMessage: String? = null
 )
 
 interface EspHomeSatelliteDelegate {
@@ -244,14 +238,9 @@ class EspHomeNativeApiServer(
         connectedClients.forEach { it.pushDeviceStates(state) }
     }
 
-    suspend fun streamUtteranceToSubscribedClient(
-        pcm16kMono: ByteArray,
-        wakeWordPhrase: String,
-        timeoutMs: Long = 15_000L
-    ): EspHomeVoiceTurnResult? {
-        val session = connectedClients.firstOrNull { it.isVoiceSubscribed } ?: return null
-        return session.runVoiceAssistantTurn(pcm16kMono, wakeWordPhrase, timeoutMs)
-    }
+    /** Starts a live utterance on a subscribed Home Assistant client, or returns null if none is connected. */
+    fun openVoiceStream(wakeWordPhrase: String, replyTimeoutMs: Long = 20_000L): LiveVoiceStream? =
+        connectedClients.firstOrNull { it.isVoiceSubscribed }?.openVoiceStream(wakeWordPhrase, replyTimeoutMs)
 
     private fun acceptLoop(sock: ServerSocket) {
         while (running.get() && !sock.isClosed) {
@@ -272,15 +261,6 @@ class EspHomeNativeApiServer(
             }
         }
     }
-
-    private data class ActiveTurnCollector(
-        var transcript: String? = null,
-        var replyText: String? = null,
-        val ttsAudio: ByteArrayOutputStream = ByteArrayOutputStream(),
-        var errorCode: String? = null,
-        var errorMessage: String? = null,
-        val done: CompletableDeferred<EspHomeVoiceTurnResult> = CompletableDeferred()
-    )
 
     private inner class ClientSession(private val socket: Socket) {
         private val input = BufferedInputStream(socket.getInputStream())
@@ -304,7 +284,7 @@ class EspHomeNativeApiServer(
         private var statesSubscribed: Boolean = false
 
         @Volatile
-        private var activeTurn: ActiveTurnCollector? = null
+        private var activeTurn: EspHomeVoiceStream? = null
 
         fun serve() {
             try {
@@ -362,9 +342,7 @@ class EspHomeNativeApiServer(
                     isVoiceSubscribed = false
                     activeVoiceClientCount.decrementAndGet()
                 }
-                activeTurn?.done?.complete(
-                    EspHomeVoiceTurnResult(errorCode = "disconnected", errorMessage = "ESPHome connection closed")
-                )
+                activeTurn?.complete("Home Assistant disconnected")
                 activeTurn = null
             }
         }
@@ -540,6 +518,10 @@ class EspHomeNativeApiServer(
                         }
                     }
                 }
+                EspHomeMessageIds.VOICE_ASSISTANT_RESPONSE -> {
+                    val response = VoiceAssistantResponse.parseFrom(packet.payload)
+                    activeTurn?.response?.complete(!response.error)
+                }
                 EspHomeMessageIds.VOICE_ASSISTANT_EVENT_RESPONSE -> {
                     handleVoiceAssistantEvent(VoiceAssistantEventResponse.parseFrom(packet.payload))
                 }
@@ -547,12 +529,8 @@ class EspHomeNativeApiServer(
                     val audio = VoiceAssistantAudio.parseFrom(packet.payload)
                     val turn = activeTurn
                     if (turn != null) {
-                        if (!audio.data.isEmpty) {
-                            turn.ttsAudio.write(audio.data.toByteArray())
-                        }
-                        if (!audio.data2.isEmpty) {
-                            turn.ttsAudio.write(audio.data2.toByteArray())
-                        }
+                        if (!audio.data.isEmpty) turn.appendReplyAudio(audio.data.toByteArray())
+                        if (!audio.data2.isEmpty) turn.appendReplyAudio(audio.data2.toByteArray())
                     }
                 }
             }
@@ -561,86 +539,107 @@ class EspHomeNativeApiServer(
 
         private fun handleVoiceAssistantEvent(event: VoiceAssistantEventResponse) {
             val turn = activeTurn ?: return
-            val dataMap = event.dataList.associate { it.name to it.value }
+            val data = event.dataList.associate { it.name to it.value }
             when (event.eventType) {
-                VoiceAssistantEvent.VOICE_ASSISTANT_STT_END -> {
-                    turn.transcript = dataMap["text"]
+                VoiceAssistantEvent.VOICE_ASSISTANT_STT_END -> turn.transcript = data["text"]
+                VoiceAssistantEvent.VOICE_ASSISTANT_INTENT_END ->
+                    turn.continueConversation = data["continue_conversation"] == "1"
+                VoiceAssistantEvent.VOICE_ASSISTANT_TTS_START -> turn.replyText = data["text"]
+                VoiceAssistantEvent.VOICE_ASSISTANT_TTS_END -> {
+                    turn.mediaUrl = data["url"]
+                    turn.ttsExpected = true
                 }
-                VoiceAssistantEvent.VOICE_ASSISTANT_TTS_START -> {
-                    turn.replyText = dataMap["text"]
-                }
-                VoiceAssistantEvent.VOICE_ASSISTANT_ERROR -> {
-                    turn.errorCode = dataMap["code"]
-                    turn.errorMessage = dataMap["message"]
-                    turn.done.complete(
-                        EspHomeVoiceTurnResult(
-                            transcript = turn.transcript,
-                            replyText = turn.replyText,
-                            ttsAudioPcm = turn.ttsAudio.toByteArray(),
-                            errorCode = turn.errorCode,
-                            errorMessage = turn.errorMessage
-                        )
-                    )
-                }
-                VoiceAssistantEvent.VOICE_ASSISTANT_RUN_END -> {
-                    turn.done.complete(
-                        EspHomeVoiceTurnResult(
-                            transcript = turn.transcript,
-                            replyText = turn.replyText,
-                            ttsAudioPcm = turn.ttsAudio.toByteArray()
-                        )
-                    )
-                }
+                VoiceAssistantEvent.VOICE_ASSISTANT_TTS_STREAM_START -> turn.ttsStreaming = true
+                VoiceAssistantEvent.VOICE_ASSISTANT_TTS_STREAM_END -> turn.complete()
+                VoiceAssistantEvent.VOICE_ASSISTANT_ERROR ->
+                    turn.complete(data["message"] ?: data["code"] ?: "Home Assistant pipeline error")
+                VoiceAssistantEvent.VOICE_ASSISTANT_RUN_END -> turn.onRunEnd()
                 else -> Unit
             }
         }
 
-        suspend fun runVoiceAssistantTurn(
-            pcm16kMono: ByteArray,
-            wakeWordPhrase: String,
-            timeoutMs: Long
-        ): EspHomeVoiceTurnResult {
-            val collector = ActiveTurnCollector()
-            activeTurn = collector
-            return try {
+        fun openVoiceStream(wakeWordPhrase: String, replyTimeoutMs: Long): LiveVoiceStream {
+            activeTurn?.cancel()
+            val stream = EspHomeVoiceStream(wakeWordPhrase, replyTimeoutMs)
+            activeTurn = stream
+            stream.startSending()
+            return stream
+        }
+
+        inner class EspHomeVoiceStream(
+            private val wakeWordPhrase: String,
+            replyTimeoutMs: Long
+        ) : QueuedLiveVoiceStream(replyTimeoutMs) {
+            val response = CompletableFuture<Boolean>()
+
+            @Volatile var ttsExpected = false
+            @Volatile var ttsStreaming = false
+
+            override fun begin(): Boolean {
                 sendProto(
                     EspHomeMessageIds.VOICE_ASSISTANT_REQUEST,
                     VoiceAssistantRequest.newBuilder()
                         .setStart(true)
-                        .setFlags(
-                            VoiceAssistantRequestFlag.VOICE_ASSISTANT_REQUEST_USE_VAD_VALUE
-                        )
+                        .setFlags(VoiceAssistantRequestFlag.VOICE_ASSISTANT_REQUEST_USE_VAD_VALUE)
                         .setWakeWordPhrase(wakeWordPhrase)
                         .build()
                         .toByteArray()
                 )
+                val ok = runCatching { response.get(3, TimeUnit.SECONDS) }.getOrDefault(false)
+                accepted = ok
+                return ok
+            }
+
+            override fun sendAudio(pcm: ByteArray) {
                 var offset = 0
-                val chunkSize = 1024
-                while (offset < pcm16kMono.size) {
-                    val end = minOf(pcm16kMono.size, offset + chunkSize)
-                    val chunk = pcm16kMono.copyOfRange(offset, end)
+                while (offset < pcm.size) {
+                    val end = minOf(pcm.size, offset + 1024)
                     sendProto(
                         EspHomeMessageIds.VOICE_ASSISTANT_AUDIO,
                         VoiceAssistantAudio.newBuilder()
-                            .setData(ByteString.copyFrom(chunk))
-                            .setEnd(false)
+                            .setData(ByteString.copyFrom(pcm, offset, end - offset))
                             .build()
                             .toByteArray()
                     )
                     offset = end
                 }
+            }
+
+            override fun sendEnd() {
                 sendProto(
                     EspHomeMessageIds.VOICE_ASSISTANT_AUDIO,
-                    VoiceAssistantAudio.newBuilder()
-                        .setEnd(true)
-                        .build()
-                        .toByteArray()
+                    VoiceAssistantAudio.newBuilder().setEnd(true).build().toByteArray()
                 )
-                withTimeoutOrNull(timeoutMs) { collector.done.await() }
-                    ?: EspHomeVoiceTurnResult(errorCode = "timeout", errorMessage = "ESPHome voice turn timed out")
-            } finally {
-                if (activeTurn === collector) {
-                    activeTurn = null
+            }
+
+            override fun sendAbort() {
+                sendProto(
+                    EspHomeMessageIds.VOICE_ASSISTANT_REQUEST,
+                    VoiceAssistantRequest.newBuilder().setStart(false).build().toByteArray()
+                )
+            }
+
+            /** HA may end the run before it starts streaming the reply audio, so allow a short grace. */
+            fun onRunEnd() {
+                if (!ttsExpected) {
+                    complete()
+                } else {
+                    thread(isDaemon = true) {
+                        Thread.sleep(2_000L)
+                        if (!ttsStreaming) complete()
+                    }
+                }
+            }
+
+            override fun playbackFinished() {
+                // The caller may be the main thread, where socket writes are not allowed.
+                thread(isDaemon = true) {
+                    runCatching {
+                        sendProto(
+                            EspHomeMessageIds.VOICE_ASSISTANT_ANNOUNCE_FINISHED,
+                            VoiceAssistantAnnounceFinished.newBuilder().setSuccess(true).build().toByteArray()
+                        )
+                    }
                 }
             }
         }

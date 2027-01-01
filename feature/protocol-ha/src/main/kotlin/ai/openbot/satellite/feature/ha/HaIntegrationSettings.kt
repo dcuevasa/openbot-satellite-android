@@ -18,6 +18,7 @@ object HaSettingKeys {
     const val MDNS_ENABLED = "ha.mdnsEnabled"
     const val WYOMING_STT_ENDPOINT = "ha.wyomingSttEndpoint"
     const val WYOMING_TTS_ENDPOINT = "ha.wyomingTtsEndpoint"
+    const val VOICE_STREAMING_ENABLED = "ha.voiceStreamingEnabled"
 }
 
 /**
@@ -45,7 +46,8 @@ data class HaIntegrationSettings(
     val wyomingSatellitePort: Int = DEFAULT_WYOMING_SATELLITE_PORT,
     val mdnsEnabled: Boolean = true,
     val wyomingSttEndpoint: String = "",
-    val wyomingTtsEndpoint: String = ""
+    val wyomingTtsEndpoint: String = "",
+    val voiceStreamingEnabled: Boolean = false
 ) {
     override fun toString(): String =
         "HaIntegrationSettings(enabled=$enabled, wsConfigured=${wsUrl.isNotBlank()}, " +
@@ -53,7 +55,7 @@ data class HaIntegrationSettings(
             "esphomeEnabled=$esphomeEnabled, esphomePort=$esphomePort, requireNoise=$requireNoiseEncryption, " +
             "wyomingSatelliteEnabled=$wyomingSatelliteEnabled, wyomingPort=$wyomingSatellitePort, " +
             "mdnsEnabled=$mdnsEnabled, wyomingSttConfigured=${wyomingSttEndpoint.isNotBlank()}, " +
-            "wyomingTtsConfigured=${wyomingTtsEndpoint.isNotBlank()})"
+            "wyomingTtsConfigured=${wyomingTtsEndpoint.isNotBlank()}, voiceStreaming=$voiceStreamingEnabled)"
 
     companion object {
         const val DEFAULT_ESPHOME_PORT = 6053
@@ -76,7 +78,8 @@ data class HaIntegrationSettings(
                 wyomingSatellitePort = wyPort,
                 mdnsEnabled = map[HaSettingKeys.MDNS_ENABLED]?.toBooleanStrictOrNull() ?: true,
                 wyomingSttEndpoint = map[HaSettingKeys.WYOMING_STT_ENDPOINT]?.trim().orEmpty(),
-                wyomingTtsEndpoint = map[HaSettingKeys.WYOMING_TTS_ENDPOINT]?.trim().orEmpty()
+                wyomingTtsEndpoint = map[HaSettingKeys.WYOMING_TTS_ENDPOINT]?.trim().orEmpty(),
+                voiceStreamingEnabled = map[HaSettingKeys.VOICE_STREAMING_ENABLED]?.toBooleanStrictOrNull() ?: false
             )
         }
     }

@@ -810,6 +810,13 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
                             visibilityRule = haEnabledRule
                         ),
                         ToggleControl(
+                            key = HaSettingKeys.VOICE_STREAMING_ENABLED,
+                            title = "Send Voice to Home Assistant",
+                            subtitle = "Streams the mic live after the wake word when HA is connected",
+                            defaultValue = false,
+                            visibilityRule = haEnabledRule
+                        ),
+                        ToggleControl(
                             key = HaSettingKeys.ESPHOME_ENABLED,
                             title = "ESPHome Native API (TCP 6053)",
                             subtitle = "Satellite server for HA auto-discovery & announcements",

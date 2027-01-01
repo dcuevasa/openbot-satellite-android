@@ -4,6 +4,7 @@ import ai.openbot.satellite.core.contracts.HaAssistOutcome
 import ai.openbot.satellite.core.contracts.HaEntityTileState
 import ai.openbot.satellite.core.contracts.HaInboundAnnouncement
 import ai.openbot.satellite.core.contracts.HaIntegrationLinkState
+import ai.openbot.satellite.core.contracts.LiveVoiceStream
 import ai.openbot.satellite.feature.ha.esphome.proto.MediaPlayerCommand
 import android.content.Context
 import android.net.nsd.NsdManager
@@ -224,6 +225,12 @@ class HaProtocolCoordinator(
     fun isHaWsConnected(): Boolean = currentSettings.enabled && haWsClient.isConnected()
     fun hasEspHomeVoiceSubscriber(): Boolean = currentSettings.enabled && espHomeServer.hasVoiceSubscriber()
     fun currentEntities(): Map<String, HaEntityTileState> = haWsClient.currentEntities()
+
+    /** Live mic streaming: ESPHome first, then Wyoming. Null keeps the turn on the normal path. */
+    fun openLiveVoiceStream(wakeWordPhrase: String): LiveVoiceStream? {
+        if (!currentSettings.enabled || !currentSettings.voiceStreamingEnabled) return null
+        return espHomeServer.openVoiceStream(wakeWordPhrase) ?: wyomingServer.openVoiceStream(wakeWordPhrase)
+    }
     fun activeAdvertisements(): List<HaDiscoveryAdvertisement> = discoveryPublisher?.activeAdvertisements().orEmpty()
 
     @Synchronized
