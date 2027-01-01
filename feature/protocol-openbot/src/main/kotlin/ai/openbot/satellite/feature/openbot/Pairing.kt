@@ -291,8 +291,8 @@ object PairingStore {
                     secretsToCommit[slot] = null
                 }
             }
-            if (config.isExpired(clock())) return null
             secretsToCommit[SecretKeys.GATEWAY_TOKEN] = acceptedToken
+            if (config.isExpired(clock())) return null
             vault.putSecrets(secretsToCommit)
         }
         return linkedMapOf(

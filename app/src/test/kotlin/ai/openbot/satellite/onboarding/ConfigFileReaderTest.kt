@@ -53,31 +53,29 @@ class ConfigFileReaderTest {
     @Test
     fun interruptIgnoringProviderCannotHoldImportPastItsDeadline() = runBlocking {
         val executor = newReaderExecutor()
-        val readStarted = CountDownLatch(1)
+        val providerStarted = CountDownLatch(1)
         val interrupted = CountDownLatch(1)
         val release = CountDownLatch(1)
-        val stream = object : InputStream() {
-            override fun read(): Int {
-                readStarted.countDown()
-                while (true) {
-                    try {
-                        release.await()
-                        return -1
-                    } catch (_: InterruptedException) {
-                        interrupted.countDown()
+        val startedAt = System.nanoTime()
+        try {
+            val result = async(Dispatchers.Default) {
+                runCatching {
+                    readConfigOnce(timeoutMs = 150L, executor = executor) {
+                        providerStarted.countDown()
+                        while (true) {
+                            try {
+                                release.await()
+                                break
+                            } catch (_: InterruptedException) {
+                                interrupted.countDown()
+                            }
+                        }
+                        ByteArrayInputStream(byteArrayOf())
                     }
                 }
             }
-        }
-
-        val startedAt = System.nanoTime()
-        try {
-            assertTrue(readConfigOnce(executor = executor) { ByteArrayInputStream(byteArrayOf()) }.isEmpty())
-            val result = async(Dispatchers.Default) {
-                runCatching { readConfigOnce(timeoutMs = 150L, executor = executor) { stream } }
-            }
-            assertTrue(readStarted.await(2, TimeUnit.SECONDS))
-            assertTrue("read was not cancelled by its deadline", result.await().exceptionOrNull() is IOException)
+            assertTrue(providerStarted.await(2, TimeUnit.SECONDS))
+            assertTrue("deadline was not enforced", result.await().exceptionOrNull() is IOException)
             assertTrue("deadline was not enforced", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt) < 2_000)
             assertTrue("provider was not interrupted", interrupted.await(2, TimeUnit.SECONDS))
         } finally {

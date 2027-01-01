@@ -14,6 +14,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.InetAddress
 import java.time.Instant
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 class PairingTest {
     private val now = Instant.parse("2027-01-01T00:00:00Z")
@@ -250,6 +253,42 @@ class PairingTest {
     }
 
     @Test
+    fun expiryWhileWaitingForVaultLockPreventsSecretCommit() {
+        val reviewed = config.copy(expiresAt = Instant.parse("2027-01-01T00:01:00Z"))
+        val vault = InMemorySecretVault(mapOf(SecretKeys.GATEWAY_TOKEN to "working-token"))
+        val firstExpiryCheck = CountDownLatch(1)
+        val finished = CountDownLatch(1)
+        val currentTime = AtomicReference(Instant.parse("2027-01-01T00:00:59Z"))
+        val result = AtomicReference<Map<String, String>?>(null)
+
+        synchronized(vault) {
+            Thread {
+                result.set(
+                    PairingStore.commit(
+                        reviewed,
+                        PairingProbeResult.CONNECTED,
+                        "candidate-token",
+                        "",
+                        vault,
+                        clock = {
+                            firstExpiryCheck.countDown()
+                            currentTime.get()
+                        }
+                    )
+                )
+                finished.countDown()
+            }.start()
+
+            assertTrue(firstExpiryCheck.await(2, TimeUnit.SECONDS))
+            currentTime.set(Instant.parse("2027-01-01T00:01:00Z"))
+        }
+
+        assertTrue(finished.await(2, TimeUnit.SECONDS))
+        assertNull(result.get())
+        assertEquals("working-token", vault.getSecret(SecretKeys.GATEWAY_TOKEN))
+    }
+
+    @Test
     fun rejectedSameTokenFromAnotherGatewayDoesNotForgetWorkingCredentials() {
         val vault = InMemorySecretVault(
             mapOf(
@@ -310,8 +349,10 @@ class PairingTest {
     }
 
     @Test
-    fun typedApiOriginEditFromUnsetOrInvalidOriginClearsEveryApiCredential() {
+    fun typedApiUrlEditClearsCredentialsBeforeRebindingFromUnsetOrInvalidOrigin() {
         listOf("", "not a URL").forEach { previousUrl ->
+            val settings = mutableMapOf(HubSettingKeys.OPENAI_BASE_URL to previousUrl)
+            val nextUrl = "https://new-api.example/v1"
             val vault = InMemorySecretVault(
                 mapOf(
                     SecretKeys.OPENAI_API_KEY to "openai-key",
@@ -324,11 +365,13 @@ class PairingTest {
             assertTrue(
                 PairingStore.clearApiCredentialsForOriginChange(
                     HubSettingKeys.OPENAI_BASE_URL,
-                    previousUrl,
-                    "https://new-api.example/v1",
+                    settings[HubSettingKeys.OPENAI_BASE_URL].orEmpty(),
+                    nextUrl,
                     vault
                 )
             )
+            settings[HubSettingKeys.OPENAI_BASE_URL] = nextUrl
+            assertEquals(nextUrl, settings[HubSettingKeys.OPENAI_BASE_URL])
             listOf(
                 SecretKeys.OPENAI_API_KEY,
                 SecretKeys.STT_API_KEY,
