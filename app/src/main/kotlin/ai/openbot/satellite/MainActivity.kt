@@ -62,10 +62,11 @@ import ai.openbot.satellite.onboarding.OnboardingHost
 import ai.openbot.satellite.onboarding.OnboardingProgress
 import ai.openbot.satellite.onboarding.OnboardingStep
 import ai.openbot.satellite.onboarding.OnboardingView
+import ai.openbot.satellite.onboarding.readConfigOnce
 import android.Manifest
-import android.app.Activity
 import android.app.AlertDialog
 import android.app.KeyguardManager
+import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -89,6 +90,15 @@ import android.widget.FrameLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /**
  * Milestone 2 landscape OLED-first kiosk host (`minSdk 29`).
@@ -99,7 +109,6 @@ import android.widget.Toast
  */
 private const val REQUEST_CODE_WIZARD_MIC = 4101
 private const val REQUEST_CODE_WIZARD_CAMERA = 4102
-private const val REQUEST_CODE_WIZARD_CONFIG = 4103
 
 private val ENDPOINT_URL_KEYS = setOf(
     HubSettingKeys.GATEWAY_WS_URL,
@@ -109,12 +118,17 @@ private val ENDPOINT_URL_KEYS = setOf(
     HubSettingKeys.TTS_BASE_URL_OVERRIDE
 )
 
-class MainActivity : Activity(), OrbitAmbientCallbacks {
+class MainActivity : ComponentActivity(), OrbitAmbientCallbacks {
 
     private lateinit var kioskController: AndroidKioskController
     private lateinit var powerThermalMonitor: AppliancePowerThermalMonitor
     private lateinit var preferencesStore: AmbientPreferencesStore
     private lateinit var ambientHostView: OrbitAmbientHostView
+    private val configImportScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var configImportJob: Job? = null
+    private val configFilePicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) importConfigFile(uri)
+    }
 
     private val tapDetector = TapSequenceDetector(requiredTaps = 5, windowMs = 2_500L)
     private val adminPinGuard = AdminPinGuard(maxFailedAttempts = 5, cooldownMs = 30_000L)
@@ -264,6 +278,8 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
     }
 
     override fun onDestroy() {
+        configImportJob?.cancel()
+        configImportScope.cancel()
         wizard?.release()
         wizard = null
         super.onDestroy()
@@ -313,10 +329,11 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
         }
 
         override fun pickConfigFile() {
-            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
-            @Suppress("DEPRECATION")
-            runCatching { startActivityForResult(intent, REQUEST_CODE_WIZARD_CONFIG) }
-                .onFailure { Toast.makeText(this@MainActivity, "No file picker available.", Toast.LENGTH_SHORT).show() }
+            try {
+                configFilePicker.launch(arrayOf("*/*"))
+            } catch (_: ActivityNotFoundException) {
+                Toast.makeText(this@MainActivity, "No file picker available.", Toast.LENGTH_SHORT).show()
+            }
         }
 
         override fun wakePhrase() = ambientHostView.currentPreferences().activeWakePhrase
@@ -332,11 +349,8 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
                 ?.let { PairingConfig(null, it, saved.openAiBaseUrl.ifBlank { null }) }
         }
 
-        override fun currentGatewayUrl() =
-            HubBackendSettings.fromModuleSettings(ambientHostView.currentPreferences().moduleSettings).gatewayWsUrl
-
         override fun applyPairing(settings: Map<String, String>) {
-            settings.forEach { (key, value) -> ambientHostView.updatePreferenceFromExtension(key, value) }
+            ambientHostView.updatePreferencesFromExtension(settings)
             // Reconnects a running voice service with whatever the vault now holds.
             VoiceSatelliteService.saveSecret(
                 SecretKeys.GATEWAY_TOKEN,
@@ -365,10 +379,14 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
             .setMessage("Removes the Gateway address and its token from this device.")
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Disconnect") { _, _ ->
+                PairingStore.forgetGatewayCredentials(secretStore)
                 VoiceSatelliteService.saveSecret(SecretKeys.GATEWAY_TOKEN, "", ambientHostView.currentPreferences())
-                secretStore.getSecret(SecretKeys.GATEWAY_TOKEN)?.let { PairingStore.forget(it, secretStore) }
-                ambientHostView.updatePreferenceFromExtension(HubSettingKeys.GATEWAY_WS_URL, "")
-                ambientHostView.updatePreferenceFromExtension(HubSettingKeys.BACKEND_MODE, HubBackendMode.OFFLINE_LOCAL.id)
+                ambientHostView.updatePreferencesFromExtension(
+                    mapOf(
+                        HubSettingKeys.GATEWAY_WS_URL to "",
+                        HubSettingKeys.BACKEND_MODE to HubBackendMode.OFFLINE_LOCAL.id
+                    )
+                )
                 onboardingProgress.status = GatewayStatus.NOT_PAIRED
                 ambientHostView.refreshCustomizationDrawer()
             }
@@ -451,6 +469,12 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
             applyImmersiveMode()
+        } else {
+            window.decorView.postDelayed({
+                val imeVisible = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                    window.decorView.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true
+                if (!window.decorView.hasWindowFocus() && !imeVisible) wizard?.onHostWindowFocusLost()
+            }, 250L)
         }
     }
 
@@ -466,7 +490,7 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
 
     override fun onRequestPermissionsResult(
         requestCode: Int,
-        permissions: Array<out String>,
+        permissions: Array<String>,
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
@@ -483,17 +507,6 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQUEST_CODE_WIZARD_CONFIG) {
-            val uri = data?.data?.takeIf { resultCode == RESULT_OK && it.scheme == "content" } ?: return
-            // Read once; the parser refuses anything past the cap. No persistent permission is taken.
-            Thread {
-                val bytes = runCatching {
-                    contentResolver.openInputStream(uri)?.use { PairingConfigParser.readCapped(it) }
-                }.getOrNull()
-                runOnUiThread { wizard?.onConfigFile(bytes) }
-            }.start()
-            return
-        }
         if (requestCode == REQUEST_CODE_HOME_ROLE) {
             wizard?.onHomeRoleResult()
             if (!kioskController.isHomeRoleHeld()) {
@@ -504,6 +517,28 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
                 ).show()
             }
             pushFeedsToAmbientUi()
+        }
+    }
+
+    private fun importConfigFile(uri: Uri) {
+        if (uri.scheme != "content") {
+            wizard?.onConfigReadFailure()
+            return
+        }
+        configImportJob?.cancel()
+        configImportJob = configImportScope.launch {
+            try {
+                val bytes = readConfigOnce { contentResolver.openInputStream(uri) }
+                wizard?.onConfigFile(bytes)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: java.io.FileNotFoundException) {
+                wizard?.onConfigReadFailure()
+            } catch (_: SecurityException) {
+                wizard?.onConfigReadFailure()
+            } catch (_: java.io.IOException) {
+                wizard?.onConfigReadFailure()
+            }
         }
     }
 
@@ -726,7 +761,7 @@ class MainActivity : Activity(), OrbitAmbientCallbacks {
             if (previous.isNotBlank() && PairingConfigParser.origin(previous) != PairingConfigParser.origin(url) &&
                 secretStore.getSecret(SecretKeys.GATEWAY_TOKEN) != null
             ) {
-                secretStore.putSecret(SecretKeys.GATEWAY_TOKEN, null)
+                PairingStore.forgetGatewayCredentials(secretStore)
                 VoiceSatelliteService.saveSecret(SecretKeys.GATEWAY_TOKEN, "", ambientHostView.currentPreferences())
                 Toast.makeText(this, "Gateway address changed: enter its token again.", Toast.LENGTH_LONG).show()
             }

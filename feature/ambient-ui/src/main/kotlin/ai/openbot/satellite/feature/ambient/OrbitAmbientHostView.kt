@@ -359,6 +359,17 @@ class OrbitAmbientHostView(
         persistAndRefresh()
     }
 
+    fun updatePreferencesFromExtension(values: Map<String, String>) {
+        prefs = values.entries.fold(prefs) { current, (key, value) ->
+            current.withControlValue(key, value)
+        }
+        currentTuning = VisualTuningConfig.forTier(
+            tier = minTier(prefs.preferredTier, healthFeed.effectiveTier),
+            panelType = prefs.panelType
+        )
+        persistAndRefresh()
+    }
+
     fun resetAllCustomizations() {
         prefs = AmbientUiPreferences().normalized()
         currentTuning = VisualTuningConfig.forTier(prefs.preferredTier, prefs.panelType)

@@ -58,7 +58,6 @@ interface OnboardingHost {
     fun wakePhrase(): String
     fun setWakePhrase(phrase: String)
     fun currentApiUrl(): String
-    fun currentGatewayUrl(): String
     /** Endpoints already in settings, so a recreated or reopened wizard still knows them. */
     fun savedPairing(): PairingConfig?
     /** Applies saved settings; [vault] already holds whatever may be stored. */
@@ -88,6 +87,7 @@ class OnboardingView(
     private var pendingError: String? = null
     private var trusted = false
     private var tokenField: EditText? = null
+    private var secureWindowActive = false
     private var probing = false
     private var testMessage: String? = null
     private var micDenied = false
@@ -168,6 +168,8 @@ class OnboardingView(
 
     fun onConfigFile(bytes: ByteArray?) = accept(bytes ?: ByteArray(0), PairingConfigParser.MAX_FILE_BYTES)
 
+    fun onConfigReadFailure() = fail("Couldn't read that config file. Choose a readable .rebootconfig or .json file.")
+
     fun onQrText(text: String) = accept(text.toByteArray(), PairingConfigParser.MAX_QR_BYTES)
 
     fun onQrImage(bitmap: Bitmap) = onQrText(QrDecoder.decode(bitmap).orEmpty())
@@ -192,25 +194,51 @@ class OnboardingView(
         return true
     }
 
-    /** The activity lost focus: the camera must not keep running. */
+    /** The activity lost focus: stop the camera and discard any unverified token. */
     fun onHostPause() {
-        if (scanner == null) return
+        val hadScanner = scanner != null
         stopScanner()
-        pairPage = PairPage.CHOOSE
-        render()
+        if (hadScanner && pairPage == PairPage.SCAN) pairPage = PairPage.CHOOSE
+        if (discardToken("The token was cleared when the app left the screen. Enter it again.")) render()
+        else if (hadScanner) render()
+    }
+
+    fun onHostWindowFocusLost() {
+        val hadScanner = scanner != null
+        stopScanner()
+        if (hadScanner && pairPage == PairPage.SCAN) pairPage = PairPage.CHOOSE
+        if (step == OnboardingStep.PAIR && pairPage == PairPage.REVIEW && tokenField != null) {
+            if (tokenField?.hasFocus() == true && activity.currentFocus === tokenField) return
+            if (discardToken("The token was cleared when the app lost focus. Enter it again.")) render()
+            return
+        }
+        if (hadScanner) render()
     }
 
     /** The activity left the screen: drop the typed token and any unverified candidate. */
     fun onHostStop() {
+        if (discardToken("The test was interrupted and the token was discarded. Enter it again.")) render()
+    }
+
+    private fun discardToken(message: String): Boolean {
+        val hadToken = tokenField != null || probing
+        val hadEntry = tokenField != null
+        val wasProbing = probing
         tokenField?.text?.clear()
-        if (probing) {
+        (tokenField as? SecretEditText)?.hide()
+        tokenField = null
+        if (wasProbing) {
             work?.cancel()
+            work = null
             probing = false
             step = OnboardingStep.PAIR
             pairPage = PairPage.REVIEW
-            pendingError = "The test was interrupted and the token was discarded. Enter it again."
-            render()
+            pendingError = message
+        } else if (hadEntry) {
+            pendingError = message
         }
+        if (hadEntry || wasProbing) trusted = false
+        return hadToken
     }
 
     fun release() {
@@ -263,8 +291,11 @@ class OnboardingView(
     }
 
     private fun secureWindow(secure: Boolean) {
+        if (secureWindowActive == secure) return
+        secureWindowActive = secure
         if (secure) activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        activity.setShowWhenLocked(!secure)
     }
 
     private fun hideKeyboard() {
@@ -278,7 +309,7 @@ class OnboardingView(
         hideKeyboard()
         tokenField?.text?.clear()
         tokenField = null
-        secureWindow(step == OnboardingStep.PAIR && pairPage == PairPage.REVIEW)
+        secureWindow((step == OnboardingStep.PAIR && pairPage == PairPage.REVIEW) || probing)
         spokenTestResult = null
         body.removeAllViews()
         renderRail()
@@ -422,12 +453,25 @@ class OnboardingView(
     private fun review() {
         val current = config ?: return choose()
         title("Check this address")
+        if (current.isExpired()) {
+            trusted = false
+            pendingError = PairingError.EXPIRED.message
+            error(PairingError.EXPIRED.message)
+            button("Replace config", primary = true, tag = "replace") {
+                config = null
+                pairPage = PairPage.CHOOSE
+                render()
+            }
+            return
+        }
         say("This config is not verified. Continue only if you recognise the address below.", WARN)
         current.name?.let { say("Name given by the config (unverified): $it", MUTED) }
         endpoint("Gateway", current.gatewayUrl)
         current.apiUrl?.let { endpoint("API", it) }
         say(
-            current.expiresAt?.let { "The source says this config expires $it (unverified)." }
+            current.expiresAt?.let {
+                "The source's unsigned expiry is $it (freshness only; it does not prevent replay)."
+            }
                 ?: "No expiry - verify source.",
             MUTED
         )
@@ -438,7 +482,13 @@ class OnboardingView(
         pendingError?.let { error(it) }
         if (!trusted) {
             button("I trust this address", primary = true, tag = "trust") {
+                if (current.isExpired()) {
+                    pendingError = PairingError.EXPIRED.message
+                    render()
+                    return@button
+                }
                 trusted = true
+                pendingError = null
                 render()
             }
         } else {
@@ -497,43 +547,76 @@ class OnboardingView(
 
     /** The candidate stays in memory until the Gateway accepts it. */
     private fun testThenSave(current: PairingConfig, token: String) {
+        pendingError = null
         step = OnboardingStep.TEST
         testMessage = "Connecting\u2026"
         probing = true
         render()
         work?.cancel()
         work = scope.launch {
-            val error = withContext(Dispatchers.IO) { PairingConfigParser.cleartextError(current) }
-            if (error != null) {
+            var candidate: String? = token
+            try {
+                if (current.isExpired()) {
+                    expired()
+                    return@launch
+                }
+                val error = withContext(Dispatchers.IO) { PairingConfigParser.cleartextError(current) }
+                if (error != null) {
+                    probing = false
+                    step = OnboardingStep.PAIR
+                    fail(error.message)
+                    return@launch
+                }
+                val result = withContext(Dispatchers.IO) {
+                    PairingProbe.probe(httpClient, current.gatewayUrl, candidate ?: return@withContext PairingProbeResult.UNREACHABLE)
+                }
                 probing = false
-                step = OnboardingStep.PAIR
-                fail(error.message)
-                return@launch
+                if (current.isExpired()) {
+                    expired()
+                    return@launch
+                }
+                if (result != PairingProbeResult.CONNECTED) {
+                    rejected(result)
+                    return@launch
+                }
+                val settings = PairingStore.commit(
+                    current, result, candidate ?: return@launch, host.currentApiUrl(), host.vault
+                )
+                if (settings == null) {
+                    if (current.isExpired()) expired() else rejected(PairingProbeResult.TOKEN_REJECTED)
+                    return@launch
+                }
+                progress.status = GatewayStatus.CONNECTED
+                host.applyPairing(settings)
+                if (!reentry) progress.step = OnboardingStep.TEST
+                testMessage = outcome(result)
+                render()
+            } finally {
+                candidate = null
+                probing = false
             }
-            val result = withContext(Dispatchers.IO) { PairingProbe.probe(httpClient, current.gatewayUrl, token) }
-            probing = false
-            val settings = PairingStore.commit(
-                current, result, token, host.currentGatewayUrl(), host.currentApiUrl(), host.vault
-            )
-            if (settings == null) {
-                rejected()
-                return@launch
-            }
-            progress.status = if (result == PairingProbeResult.CONNECTED) GatewayStatus.CONNECTED
-            else GatewayStatus.SAVED_OFFLINE
-            host.applyPairing(settings)
-            if (!reentry) progress.step = OnboardingStep.TEST
-            testMessage = outcome(result)
-            render()
         }
     }
 
-    private fun rejected() {
-        progress.status = GatewayStatus.NOT_PAIRED
+    private fun expired() {
+        probing = false
         step = OnboardingStep.PAIR
         if (!reentry) progress.step = step
         pairPage = PairPage.REVIEW
-        pendingError = "This bearer token was not accepted. Enter a current token and try again."
+        pendingError = PairingError.EXPIRED.message
+        render()
+    }
+
+    private fun rejected(result: PairingProbeResult) {
+        probing = false
+        step = OnboardingStep.PAIR
+        if (!reentry) progress.step = step
+        pairPage = PairPage.REVIEW
+        pendingError = if (result == PairingProbeResult.TOKEN_REJECTED) {
+            "This bearer token was not accepted. Enter a current token and try again."
+        } else {
+            "Reboot Assistant couldn't reach this endpoint. The token and previous settings were left unchanged."
+        }
         render()
     }
 
@@ -576,19 +659,27 @@ class OnboardingView(
     /** Re-tests with the stored token; there is none unless the Gateway accepted it before. */
     private fun runTest() {
         val status = testStatus ?: return
-        val url = config?.gatewayUrl
+        val current = config
+        val url = current?.gatewayUrl
         val token = host.vault.getSecret(SecretKeys.GATEWAY_TOKEN)
         if (url == null || token == null) {
             status.text = "No accepted token is stored. Choose Edit endpoint and enter it again."
+            return
+        }
+        if (current?.isExpired() == true) {
+            status.text = PairingError.EXPIRED.message
             return
         }
         status.text = "Connecting\u2026"
         work?.cancel()
         work = scope.launch {
             val result = withContext(Dispatchers.IO) { PairingProbe.probe(httpClient, url, token) }
+            if (current?.isExpired() == true) {
+                status.text = PairingError.EXPIRED.message
+                return@launch
+            }
             if (result == PairingProbeResult.TOKEN_REJECTED) {
-                PairingStore.forget(token, host.vault)
-                rejected()
+                status.text = "The stored token was not accepted. Your saved pairing was left unchanged."
                 return@launch
             }
             progress.status = if (result == PairingProbeResult.CONNECTED) GatewayStatus.CONNECTED

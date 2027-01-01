@@ -36,6 +36,7 @@ object SecretKeys {
 
 interface SecretVault {
     fun putSecret(key: String, value: String?)
+    fun putSecrets(values: Map<String, String?>)
     fun getSecret(key: String): String?
     fun hasSecret(key: String): Boolean = !getSecret(key).isNullOrBlank()
     fun maskedPreview(key: String): String = CredentialRedactor.maskSecret(getSecret(key))
@@ -51,6 +52,7 @@ class InMemorySecretVault(initial: Map<String, String> = emptyMap()) : SecretVau
         initial.forEach { (k, v) -> if (v.isNotBlank()) put(k, v) }
     }
 
+    @Synchronized
     override fun putSecret(key: String, value: String?) {
         val clean = value?.trim()
         if (clean.isNullOrEmpty()) {
@@ -60,12 +62,23 @@ class InMemorySecretVault(initial: Map<String, String> = emptyMap()) : SecretVau
         }
     }
 
+    @Synchronized
+    override fun putSecrets(values: Map<String, String?>) {
+        values.forEach { (key, value) ->
+            val clean = value?.trim()
+            if (clean.isNullOrEmpty()) map.remove(key) else map[key] = clean
+        }
+    }
+
+    @Synchronized
     override fun getSecret(key: String): String? = map[key]
 
+    @Synchronized
     override fun clearAll() {
         map.clear()
     }
 
+    @Synchronized
     override fun allKnownValues(): List<String> = map.values.toList()
 }
 
@@ -122,6 +135,7 @@ class AndroidKeystoreSecretStore(context: Context) : SecretVault {
     private val prefs = storageContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val codec = AesGcmEnvelopeCodec(keyProvider = ::getOrCreateMasterKey)
 
+    @Synchronized
     override fun putSecret(key: String, value: String?) {
         val clean = value?.trim()
         if (clean.isNullOrEmpty()) {
@@ -132,15 +146,30 @@ class AndroidKeystoreSecretStore(context: Context) : SecretVault {
         prefs.edit().putString(key, envelope).apply()
     }
 
+    @Synchronized
+    override fun putSecrets(values: Map<String, String?>) {
+        val encrypted = values.mapValues { (_, value) ->
+            value?.trim()?.takeIf { it.isNotEmpty() }?.let(codec::encrypt)
+        }
+        val editor = prefs.edit()
+        encrypted.forEach { (key, envelope) ->
+            if (envelope == null) editor.remove(key) else editor.putString(key, envelope)
+        }
+        editor.apply()
+    }
+
+    @Synchronized
     override fun getSecret(key: String): String? {
         val envelope = prefs.getString(key, null) ?: return null
         return runCatching { codec.decrypt(envelope) }.getOrNull()
     }
 
+    @Synchronized
     override fun clearAll() {
         prefs.edit().clear().apply()
     }
 
+    @Synchronized
     override fun allKnownValues(): List<String> {
         val out = ArrayList<String>()
         for (key in prefs.all.keys) {

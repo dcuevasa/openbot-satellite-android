@@ -50,6 +50,8 @@ data class PairingConfig(
     val cleartext: Boolean
         get() = CleartextPolicy.isCleartext(gatewayUrl) || apiUrl?.let(CleartextPolicy::isCleartext) == true
 
+    fun isExpired(now: Instant = Instant.now()): Boolean = expiresAt?.let { !it.isAfter(now) } == true
+
     // Query strings can carry secrets, so URLs never reach logs through toString.
     override fun toString() = "PairingConfig(api=${apiUrl != null}, cleartext=$cleartext)"
 }
@@ -235,6 +237,14 @@ object PairingConfigParser {
 
 /** Saving an accepted pairing: the token goes only to [SecretVault], addresses go to settings. */
 object PairingStore {
+    private val gatewayCredentialSlots = listOf(
+        SecretKeys.GATEWAY_TOKEN,
+        SecretKeys.OPENAI_API_KEY,
+        SecretKeys.STT_API_KEY,
+        SecretKeys.LLM_API_KEY,
+        SecretKeys.TTS_API_KEY
+    )
+
     /** Trimmed token, or null when empty or unsafe in an HTTP header. */
     fun cleanToken(raw: String): String? =
         raw.trim().takeIf { t -> t.length in 1..4096 && t.all { it.code in 0x21..0x7E } }
@@ -254,22 +264,27 @@ object PairingStore {
         config: PairingConfig,
         result: PairingProbeResult,
         token: String,
-        previousGatewayUrl: String,
         previousApiUrl: String,
         vault: SecretVault
     ): Map<String, String>? {
-        if (result == PairingProbeResult.TOKEN_REJECTED) {
-            forget(token, vault)
-            return null
+        if (result != PairingProbeResult.CONNECTED || config.isExpired()) return null
+        val acceptedToken = cleanToken(token) ?: return null
+
+        synchronized(vault) {
+            val previousToken = vault.getSecret(SecretKeys.GATEWAY_TOKEN)
+            val replaceApiKeys = replacesApiOrigin(previousApiUrl, config)
+            val secretsToCommit = linkedMapOf<String, String?>()
+            gatewayCredentialSlots.forEach { slot ->
+                val saved = vault.getSecret(slot)
+                if (slot == SecretKeys.GATEWAY_TOKEN || replaceApiKeys || saved == acceptedToken ||
+                    (previousToken != null && saved == previousToken)
+                ) {
+                    secretsToCommit[slot] = null
+                }
+            }
+            secretsToCommit[SecretKeys.GATEWAY_TOKEN] = acceptedToken
+            vault.putSecrets(secretsToCommit)
         }
-        if (PairingConfigParser.origin(previousGatewayUrl) != PairingConfigParser.origin(config.gatewayUrl)) {
-            vault.putSecret(SecretKeys.GATEWAY_TOKEN, null)
-        }
-        if (replacesApiOrigin(previousApiUrl, config)) {
-            listOf(SecretKeys.OPENAI_API_KEY, SecretKeys.STT_API_KEY, SecretKeys.LLM_API_KEY, SecretKeys.TTS_API_KEY)
-                .forEach { vault.putSecret(it, null) }
-        }
-        if (result == PairingProbeResult.CONNECTED) vault.putSecret(SecretKeys.GATEWAY_TOKEN, token)
         return linkedMapOf(
             HubSettingKeys.PER_STAGE_OVERRIDES_ENABLED to "false",
             HubSettingKeys.GATEWAY_WS_URL to config.gatewayUrl,
@@ -278,9 +293,22 @@ object PairingStore {
         )
     }
 
-    /** Removes the stored token if it is the one the server refused. */
+    /** Removes the token from every Gateway or legacy API-key slot that contains it. */
     fun forget(token: String, vault: SecretVault) {
-        if (vault.getSecret(SecretKeys.GATEWAY_TOKEN) == token) vault.putSecret(SecretKeys.GATEWAY_TOKEN, null)
+        if (token.isBlank()) return
+        synchronized(vault) {
+            val removals: Map<String, String?> = gatewayCredentialSlots
+                .filter { vault.getSecret(it) == token }
+                .associateWith { null }
+            if (removals.isNotEmpty()) vault.putSecrets(removals)
+        }
+    }
+
+    /** Captures the old Gateway token before clearing it and any legacy API-key copies. */
+    fun forgetGatewayCredentials(vault: SecretVault) {
+        synchronized(vault) {
+            vault.getSecret(SecretKeys.GATEWAY_TOKEN)?.let { forget(it, vault) }
+        }
     }
 }
 

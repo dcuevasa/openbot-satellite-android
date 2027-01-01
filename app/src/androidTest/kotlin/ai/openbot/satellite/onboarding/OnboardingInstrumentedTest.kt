@@ -4,7 +4,11 @@ import ai.openbot.satellite.MainActivity
 import ai.openbot.satellite.feature.openbot.AndroidKeystoreSecretStore
 import ai.openbot.satellite.feature.openbot.SecretKeys
 import android.Manifest
+import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Build
+import android.content.pm.PackageManager
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -100,7 +104,14 @@ class OnboardingInstrumentedTest {
         return null
     }
 
-    private fun ActivityScenario<MainActivity>.click(tag: String) = wizard { it.findViewWithTag<View>(tag).performClick() }
+    private fun ActivityScenario<MainActivity>.click(tag: String) {
+        await("view tagged $tag") { it.findViewWithTag<View>(tag) != null }
+        wizard {
+            val target = it.findViewWithTag<View>(tag)
+                ?: throw AssertionError("Missing view tagged $tag at ${it.step}")
+            target.performClick()
+        }
+    }
 
     private fun ActivityScenario<MainActivity>.await(what: String, condition: (OnboardingView) -> Boolean) {
         val deadline = System.currentTimeMillis() + 15_000
@@ -126,6 +137,21 @@ class OnboardingInstrumentedTest {
     }
 
     @Test
+    fun appDoesNotRegisterExternalPairingOrShareIntents() {
+        val intents = listOf(
+            Intent(Intent.ACTION_VIEW, Uri.parse("rebootassistant://pair")),
+            Intent(Intent.ACTION_SEND).setType("text/plain")
+        )
+        intents.forEach { intent ->
+            val ownHandlers = context.packageManager.queryIntentActivities(
+                intent,
+                PackageManager.MATCH_DEFAULT_ONLY
+            ).filter { it.activityInfo.packageName == context.packageName }
+            assertTrue("Unexpected exported pairing handler for $intent", ownHandlers.isEmpty())
+        }
+    }
+
+    @Test
     fun injectedQrPairsTestsAndStoresTheTokenOnlyInKeystore() {
         val payload = """{"format":"reboot.assistant.pair","version":1,"name":"Bench","endpoints":[""" +
             """{"kind":"gateway","url":"ws://127.0.0.1:${server.port}/ws/satellite"}]}"""
@@ -143,7 +169,17 @@ class OnboardingInstrumentedTest {
             app.onActivity { assertTrue(it.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0) }
 
             // Accessibility never hears the value, even while it is shown.
-            app.wizard { it.findViewWithTag<EditText>("token").setText("typed-secret") }
+            app.wizard {
+                val token = it.findViewWithTag<EditText>("token")
+                token.setText("typed-secret")
+                assertTrue(token.imeOptions and android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0)
+                if (Build.VERSION.SDK_INT >= 30) {
+                    assertEquals(View.IMPORTANT_FOR_CONTENT_CAPTURE_NO, token.importantForContentCapture)
+                }
+            }
+            app.onActivity {
+                assertEquals(0, it.window.attributes.flags and WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED)
+            }
             app.click("show_token")
             app.wizard {
                 val node = it.findViewWithTag<EditText>("token").createAccessibilityNodeInfo()
@@ -154,23 +190,32 @@ class OnboardingInstrumentedTest {
             // Leaving the app drops what was typed.
             app.moveToState(Lifecycle.State.CREATED)
             app.moveToState(Lifecycle.State.RESUMED)
-            app.wizard { assertEquals("", it.findViewWithTag<EditText>("token").text.toString()) }
+            app.wizard {
+                assertNull(it.findViewWithTag<EditText>("token"))
+                assertTrue(it.findViewWithTag<View>("trust") != null)
+            }
             assertNull(vault.getSecret(SecretKeys.GATEWAY_TOKEN))
 
+            app.click("trust")
             app.enterToken("two words")
             app.wizard { assertTrue(it.findViewWithTag<EditText>("token").error != null) }
 
             app.enterToken("stale-token")
-            app.await("rejected token returns to the field") { it.textOf("error").startsWith("This bearer token was not accepted") }
+            app.await("candidate probe result is displayed") { it.findViewWithTag<View>("error") != null }
+            app.wizard {
+                assertTrue("Gateway request count=${server.requestCount}: ${it.textOf("error")}",
+                    it.textOf("error").startsWith("This bearer token was not accepted"))
+            }
             assertNull(vault.getSecret(SecretKeys.GATEWAY_TOKEN))
 
-            // Nobody answers: the address is kept, the token is not.
+            // Nobody answers: the candidate and proposed settings are discarded.
             serverOnline = false
             app.enterToken("unverified-token")
-            app.await("saved offline") { it.textOf("test_status").contains("The token was not stored") }
+            app.await("unreachable candidate is discarded") {
+                it.textOf("error").contains("previous settings were left unchanged")
+            }
             assertNull(vault.getSecret(SecretKeys.GATEWAY_TOKEN))
             serverOnline = true
-            app.click("edit")
 
             app.enterToken("good-token")
             app.await("connected") { it.textOf("test_status").startsWith("Gateway connected") }

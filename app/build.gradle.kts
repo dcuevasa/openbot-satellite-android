@@ -94,6 +94,7 @@ kotlin {
 }
 
 dependencies {
+    implementation("androidx.activity:activity-ktx:1.13.0")
     implementation(project(":core:contracts"))
     implementation(project(":feature:ambient-ui"))
     implementation(project(":feature:kiosk"))

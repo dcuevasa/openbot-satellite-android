@@ -141,8 +141,8 @@ class PairingTest {
 
     private val config = PairingConfig(null, "wss://gw.example/ws", "https://api.example/")
 
-    private fun commit(result: PairingProbeResult, vault: SecretVault, previousGateway: String = "") =
-        PairingStore.commit(config, result, "tok", previousGateway, "https://api.openai.com/v1", vault)
+    private fun commit(result: PairingProbeResult, vault: SecretVault) =
+        PairingStore.commit(config, result, "tok", "https://api.openai.com/v1", vault)
 
     @Test
     fun onlyAnAcceptedTokenIsStoredAndNeverCopied() {
@@ -153,25 +153,79 @@ class PairingTest {
         assertFalse(settings.values.any { it == "tok" })
 
         val offline = InMemorySecretVault()
-        assertTrue(commit(PairingProbeResult.UNREACHABLE, offline) != null)
+        assertNull(commit(PairingProbeResult.UNREACHABLE, offline))
         assertTrue(offline.allKnownValues().isEmpty())
     }
 
     @Test
-    fun oldTokensDoNotFollowANewOriginAndRejectedOnesAreDeleted() {
-        val moved = InMemorySecretVault(mapOf(SecretKeys.GATEWAY_TOKEN to "old"))
-        commit(PairingProbeResult.UNREACHABLE, moved, "wss://elsewhere.example/ws")
-        assertNull(moved.getSecret(SecretKeys.GATEWAY_TOKEN))
+    fun successfulReplacementCommitsTheCandidateAfterAuthentication() {
+        val moved = InMemorySecretVault(
+            mapOf(SecretKeys.GATEWAY_TOKEN to "old", SecretKeys.OPENAI_API_KEY to "old")
+        )
+        val settings = PairingStore.commit(
+            config, PairingProbeResult.CONNECTED, "new", "https://old-api.example/v1", moved
+        )
+        assertTrue(settings != null)
+        assertEquals("new", moved.getSecret(SecretKeys.GATEWAY_TOKEN))
+        assertNull(moved.getSecret(SecretKeys.OPENAI_API_KEY))
+    }
 
-        val same = InMemorySecretVault(mapOf(SecretKeys.GATEWAY_TOKEN to "old"))
-        commit(PairingProbeResult.UNREACHABLE, same, "wss://gw.example/other")
-        assertEquals("old", same.getSecret(SecretKeys.GATEWAY_TOKEN))
+    @Test
+    fun unsuccessfulProbesPreserveTheExistingPairingAndSecrets() {
+        val vault = InMemorySecretVault(
+            mapOf(
+                SecretKeys.GATEWAY_TOKEN to "working-token",
+                SecretKeys.OPENAI_API_KEY to "working-api-key"
+            )
+        )
+        val rejected = PairingStore.commit(
+            config, PairingProbeResult.TOKEN_REJECTED, "candidate-token",
+            "https://old-api.example/v1", vault
+        )
+        assertNull(rejected)
+        assertEquals("working-token", vault.getSecret(SecretKeys.GATEWAY_TOKEN))
+        assertEquals("working-api-key", vault.getSecret(SecretKeys.OPENAI_API_KEY))
 
-        assertNull(commit(PairingProbeResult.TOKEN_REJECTED, same))
-        assertEquals("a different stored token survives", "old", same.getSecret(SecretKeys.GATEWAY_TOKEN))
-        val refused = InMemorySecretVault(mapOf(SecretKeys.GATEWAY_TOKEN to "tok"))
-        commit(PairingProbeResult.TOKEN_REJECTED, refused)
-        assertNull(refused.getSecret(SecretKeys.GATEWAY_TOKEN))
+        val offline = PairingStore.commit(
+            config, PairingProbeResult.UNREACHABLE, "candidate-token",
+            "https://old-api.example/v1", vault
+        )
+        assertNull(offline)
+        assertEquals("working-token", vault.getSecret(SecretKeys.GATEWAY_TOKEN))
+        assertEquals("working-api-key", vault.getSecret(SecretKeys.OPENAI_API_KEY))
+    }
+
+    @Test
+    fun expiredReviewCannotCommitEvenAfterAnEarlierParse() {
+        val expired = config.copy(expiresAt = Instant.parse("2000-01-01T00:00:00Z"))
+        val vault = InMemorySecretVault()
+        val settings = PairingStore.commit(
+            expired, PairingProbeResult.CONNECTED, "candidate-token", "", vault
+        )
+        assertNull(settings)
+        assertTrue(vault.allKnownValues().isEmpty())
+    }
+
+    @Test
+    fun forgettingGatewayTokenAlsoRemovesLegacyCopiesButKeepsIndependentKeys() {
+        val vault = InMemorySecretVault(
+            mapOf(
+                SecretKeys.GATEWAY_TOKEN to "legacy-copy",
+                SecretKeys.OPENAI_API_KEY to "legacy-copy",
+                SecretKeys.TTS_API_KEY to "independent-api-key"
+            )
+        )
+        PairingStore.forgetGatewayCredentials(vault)
+        assertNull(vault.getSecret(SecretKeys.GATEWAY_TOKEN))
+        assertNull(vault.getSecret(SecretKeys.OPENAI_API_KEY))
+        assertEquals("independent-api-key", vault.getSecret(SecretKeys.TTS_API_KEY))
+    }
+
+    @Test
+    fun gatewayTokenIsNeverUsedAsAnApiKeyFallback() {
+        val vault = InMemorySecretVault(mapOf(SecretKeys.GATEWAY_TOKEN to "gateway-bearer"))
+        assertNull(StageEndpointResolver.resolveApiKey(vault, null))
+        assertNull(StageEndpointResolver.resolveApiKey(vault, SecretKeys.OPENAI_API_KEY))
     }
 
     /** A Gateway that answers `hello` with [reply], or closes with [closeCode]. */

@@ -18,14 +18,25 @@ import com.google.zxing.BinaryBitmap
 import com.google.zxing.LuminanceSource
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.RGBLuminanceSource
+import com.google.zxing.ResultMetadataType
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
+import ai.openbot.satellite.feature.openbot.PairingConfigParser
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
 import java.util.concurrent.Executors
 
 /** On-device QR decoding with ZXing core only. */
 object QrDecoder {
     fun decode(source: LuminanceSource): String? = runCatching {
-        QRCodeReader().decode(BinaryBitmap(HybridBinarizer(source))).text
+        val result = QRCodeReader().decode(BinaryBitmap(HybridBinarizer(source)))
+        val metadata = result.resultMetadata?.get(ResultMetadataType.BYTE_SEGMENTS) as? List<*>
+        val segments = metadata?.let { values ->
+            if (values.any { it !is ByteArray }) return null
+            values.filterIsInstance<ByteArray>()
+        }
+        decodeQrPayload(result.text, segments)
     }.getOrNull()
 
     fun decode(bitmap: Bitmap): String? {
@@ -33,6 +44,29 @@ object QrDecoder {
         bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
         return decode(RGBLuminanceSource(bitmap.width, bitmap.height, pixels))
     }
+}
+
+internal fun decodeQrPayload(text: String, byteSegments: List<ByteArray>?): String? {
+    val bytes = if (byteSegments != null) {
+        val output = ByteArrayOutputStream()
+        byteSegments.forEach { segment ->
+            if (output.size() + segment.size > PairingConfigParser.MAX_QR_BYTES) return null
+            output.write(segment)
+        }
+        output.toByteArray()
+    } else {
+        if (text.any { it.code > 0x7f }) return null
+        text.toByteArray(Charsets.US_ASCII)
+    }
+    if (bytes.isEmpty() || bytes.size > PairingConfigParser.MAX_QR_BYTES) return null
+    val decoded = runCatching {
+        Charsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+            .decode(ByteBuffer.wrap(bytes))
+            .toString()
+    }.getOrNull() ?: return null
+    return decoded.takeIf { it == text }
 }
 
 /**

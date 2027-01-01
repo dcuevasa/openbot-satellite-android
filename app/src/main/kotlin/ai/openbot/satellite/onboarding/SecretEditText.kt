@@ -33,6 +33,13 @@ class SecretEditText(context: Context) : EditText(context) {
         return shown
     }
 
+    fun hide() {
+        if (!shown) return
+        shown = false
+        applyInputType()
+        setSelection(text.length)
+    }
+
     private fun applyInputType() {
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
             if (shown) InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD else InputType.TYPE_TEXT_VARIATION_PASSWORD
