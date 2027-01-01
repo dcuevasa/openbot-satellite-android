@@ -12,7 +12,7 @@ Licensed under **Apache License 2.0** (see [LICENSE](LICENSE) and [NOTICE](NOTIC
 - **Per-device performance tiers:** `TIER_0_ULTRA_LIGHT` (15 fps active), `TIER_1_BALANCED` (30 fps active), and `TIER_2_HIGH_CRAFT` (60 fps active + glow/particles). All tiers enforce **0 Hz idle redraws** (event/minute-tick driven only).
 - **24/7 always-plugged-in kiosk & thermal safety:** `RoleManager` (`ROLE_HOME`) onboarding + runtime-toggleable `KioskHomeLauncherAlias`, optional ADB Device Owner `LockTask` (`setLockTaskFeatures`) with graceful non-DO fallback, hidden 5-tap/long-press + salted-SHA-256 PIN admin escape hatch, `FLAG_KEEP_SCREEN_ON`, `PowerManager.OnThermalStatusChangedListener` throttling + AC-loss/battery-temperature telemetry, and Android 12–15-compliant boot/power-loss recovery (starting the microphone foreground service only from a visible `TOP` activity).
 - **Accurate, clash-free on-device wake word:** Default **`microWakeWord` v2 `"Okay Nabu"`** paired with the v2 `vad.tflite` speech gate, plus **`"Hey Jarvis"`** bundled as a 1-tap Settings switch for rooms with Google Home speakers. Mainstream smart-speaker triggers (`Alexa`, `Echo`, `Hey Google`, `Okay Google`, `Hey Siri`) are excluded from bundling; the modular `WakeWordEngine` SPI stays open for `sherpa-onnx` or custom models.
-- **Pluggable backends & future HA discovery:** Per-stage execution locality (`ON_DEVICE` vs `REMOTE_BACKEND`) supporting OpenBot Gateway over Tailscale, OpenAI-compatible HTTP/SSE, and optional future ESPHome Native API (`_esphomelib._tcp.local.`), Wyoming (`_wyoming._tcp.local.`), and HA Assist/WebSocket.
+- **Pluggable backends & future HA discovery:** Per-stage execution locality (`ON_DEVICE` vs `REMOTE_BACKEND`) supporting OpenBot Gateway over Tailscale, OpenAI-compatible HTTP/SSE, and optional future ESPHome Native API (`_esphomelib._tcp.local.`), Wyoming (not advertised over mDNS), and HA Assist/WebSocket.
 
 ## Module Layout
 
@@ -31,7 +31,21 @@ Licensed under **Apache License 2.0** (see [LICENSE](LICENSE) and [NOTICE](NOTIC
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — System architecture v1.0, `minSdk 29` policy, protocols, security, and plugin boundaries.
 - [docs/REUSE_INVENTORY.md](docs/REUSE_INVENTORY.md) — Apache-2.0-compatible OSS reuse matrix and excluded licenses.
 - [docs/ECOSYSTEM_STANDARDS.md](docs/ECOSYSTEM_STANDARDS.md) — Home Assistant discovery standards and honest SmartThings / Google Home / Matter evaluation.
-- [docs/ROADMAP.md](docs/ROADMAP.md) — Milestones `M0`–`M5` and acceptance checks.
+- [docs/ROADMAP.md](docs/ROADMAP.md) — Milestones `M0`–`M6` and acceptance checks.
+- [docs/DEPLOY_ENDPOINTS.md](docs/DEPLOY_ENDPOINTS.md) — Setting up OpenAI-compatible STT/agent/TTS endpoints (and the Gateway URL): config fields, TLS vs LAN/Tailscale cleartext, Tailscale setup, QR/pasted-config import, Test Connection, troubleshooting.
+- [docs/DEPLOY_HOME_ASSISTANT.md](docs/DEPLOY_HOME_ASSISTANT.md) — Optional Home Assistant setup: ESPHome Native API + Noise PSK, Wyoming allow-list, HA token over `wss://` only. On-device + real-HA verification pending.
+- [docs/GATEWAY_PROTOCOL.md](docs/GATEWAY_PROTOCOL.md) — OpenBot Gateway WebSocket protocol specification (envelope, Bearer auth, binary PCM frames, `widget.push`, `announce`/`ask`/`cancel`, `intent.result`). Server implementation TBD.
+
+## Quick start
+
+1. Build and install (see Prerequisites & Building), then launch the app and grant the microphone permission — or decline it and continue setup without voice wake.
+2. Open **Customize → Hub & Voice** and pick a backend:
+   - **Offline Local** (default) — works with no server.
+   - **OpenAI-Compat** — set the OpenAI-compatible base URL, models, and API key; see [docs/DEPLOY_ENDPOINTS.md](docs/DEPLOY_ENDPOINTS.md).
+   - **OpenBot Gateway** — set the Gateway `wss://` URL and token (server TBD; protocol spec only, see [docs/GATEWAY_PROTOCOL.md](docs/GATEWAY_PROTOCOL.md)).
+3. Run **Test Connection** and fix anything it flags (see the troubleshooting table in DEPLOY_ENDPOINTS.md).
+4. *(Coming in M6 item 3; not in the app yet.)* First-run onboarding will import endpoint addresses by QR scan, config file (`.orbitconfig`/`.json`), or pasted config — one versioned JSON format (`format: "openbot.orbit.pair"`, `version: 1`; see DEPLOY_ENDPOINTS.md §5). The config never carries a token: enter the bearer token separately on the review screen; it is stored only in the Android Keystore vault.
+5. Optional: enable Home Assistant per [docs/DEPLOY_HOME_ASSISTANT.md](docs/DEPLOY_HOME_ASSISTANT.md).
 
 ## Prerequisites & Building
 
