@@ -244,6 +244,12 @@ object PairingStore {
         SecretKeys.LLM_API_KEY,
         SecretKeys.TTS_API_KEY
     )
+    private val apiCredentialSlots = listOf(
+        SecretKeys.OPENAI_API_KEY,
+        SecretKeys.STT_API_KEY,
+        SecretKeys.LLM_API_KEY,
+        SecretKeys.TTS_API_KEY
+    )
 
     /** Trimmed token, or null when empty or unsafe in an HTTP header. */
     fun cleanToken(raw: String): String? =
@@ -251,8 +257,8 @@ object PairingStore {
 
     /** True when saving would drop API keys that belong to a different, previously set API origin. */
     fun replacesApiOrigin(previousApiUrl: String, config: PairingConfig): Boolean {
-        val previous = PairingConfigParser.origin(previousApiUrl) ?: return false
-        return previous != config.apiUrl?.let(PairingConfigParser::origin)
+        val previous = previousApiUrl.originForComparison()
+        return previous != config.apiUrl?.originForComparison()
     }
 
     /**
@@ -265,9 +271,10 @@ object PairingStore {
         result: PairingProbeResult,
         token: String,
         previousApiUrl: String,
-        vault: SecretVault
+        vault: SecretVault,
+        now: Instant = Instant.now()
     ): Map<String, String>? {
-        if (result != PairingProbeResult.CONNECTED || config.isExpired()) return null
+        if (result != PairingProbeResult.CONNECTED || config.isExpired(now)) return null
         val acceptedToken = cleanToken(token) ?: return null
 
         synchronized(vault) {
@@ -293,14 +300,40 @@ object PairingStore {
         )
     }
 
+    /** Drop API credentials before an edited URL can route them to a new origin. */
+    fun forgetApiCredentialsForEndpoint(endpointKey: String, vault: SecretVault) {
+        val slots = when (endpointKey) {
+            HubSettingKeys.OPENAI_BASE_URL -> apiCredentialSlots
+            HubSettingKeys.STT_BASE_URL_OVERRIDE -> listOf(SecretKeys.OPENAI_API_KEY, SecretKeys.STT_API_KEY)
+            HubSettingKeys.LLM_BASE_URL_OVERRIDE -> listOf(SecretKeys.OPENAI_API_KEY, SecretKeys.LLM_API_KEY)
+            HubSettingKeys.TTS_BASE_URL_OVERRIDE -> listOf(SecretKeys.OPENAI_API_KEY, SecretKeys.TTS_API_KEY)
+            else -> emptyList()
+        }
+        forgetSlots(slots, vault)
+    }
+
     /** Removes the token from every Gateway or legacy API-key slot that contains it. */
     fun forget(token: String, vault: SecretVault) {
         if (token.isBlank()) return
         synchronized(vault) {
-            val removals: Map<String, String?> = gatewayCredentialSlots
-                .filter { vault.getSecret(it) == token }
-                .associateWith { null }
-            if (removals.isNotEmpty()) vault.putSecrets(removals)
+            forgetSlots(gatewayCredentialSlots.filter { vault.getSecret(it) == token }, vault)
+        }
+    }
+
+    /** A rejection can invalidate a stored token only for the same Gateway origin. */
+    fun forgetRejectedGatewayToken(
+        token: String,
+        candidateGatewayUrl: String,
+        previousGatewayUrl: String?,
+        vault: SecretVault
+    ) {
+        val candidateOrigin = PairingConfigParser.origin(candidateGatewayUrl) ?: return
+        val previousOrigin = previousGatewayUrl?.let(PairingConfigParser::origin) ?: return
+        if (candidateOrigin != previousOrigin) return
+        synchronized(vault) {
+            if (vault.getSecret(SecretKeys.GATEWAY_TOKEN) == token) {
+                forgetGatewayCredentials(vault)
+            }
         }
     }
 
@@ -310,6 +343,18 @@ object PairingStore {
             vault.getSecret(SecretKeys.GATEWAY_TOKEN)?.let { forget(it, vault) }
         }
     }
+
+    private fun forgetSlots(slots: List<String>, vault: SecretVault) {
+        synchronized(vault) {
+            val removals: Map<String, String?> = slots
+                .filter { vault.getSecret(it) != null }
+                .associateWith { null }
+            if (removals.isNotEmpty()) vault.putSecrets(removals)
+        }
+    }
+
+    private fun String.originForComparison(): String? =
+        if (isBlank()) null else PairingConfigParser.origin(this) ?: this
 }
 
 enum class PairingProbeResult { CONNECTED, TOKEN_REJECTED, UNREACHABLE }

@@ -754,20 +754,24 @@ class MainActivity : ComponentActivity(), OrbitAmbientCallbacks {
     }
 
     private fun applyEndpointUrl(key: String, url: String) {
-        if (key == HubSettingKeys.GATEWAY_WS_URL) {
-            val moduleSettings = ambientHostView.currentPreferences().moduleSettings
-            val previous = HubBackendSettings.fromModuleSettings(moduleSettings).gatewayWsUrl
-            // A stored token never follows the Gateway to a different origin.
-            if (previous.isNotBlank() && PairingConfigParser.origin(previous) != PairingConfigParser.origin(url) &&
-                secretStore.getSecret(SecretKeys.GATEWAY_TOKEN) != null
-            ) {
+        val previous = ambientHostView.currentPreferences().moduleSettings[key].orEmpty()
+        val previousOrigin = endpointOriginForComparison(previous)
+        val nextOrigin = endpointOriginForComparison(url)
+        if (previousOrigin != nextOrigin) {
+            if (key == HubSettingKeys.GATEWAY_WS_URL) {
                 PairingStore.forgetGatewayCredentials(secretStore)
                 VoiceSatelliteService.saveSecret(SecretKeys.GATEWAY_TOKEN, "", ambientHostView.currentPreferences())
                 Toast.makeText(this, "Gateway address changed: enter its token again.", Toast.LENGTH_LONG).show()
+            } else {
+                PairingStore.forgetApiCredentialsForEndpoint(key, secretStore)
+                Toast.makeText(this, "Endpoint address changed: enter its API credentials again.", Toast.LENGTH_LONG).show()
             }
         }
         ambientHostView.updatePreferenceFromExtension(key, url)
     }
+
+    private fun endpointOriginForComparison(url: String): String? =
+        if (url.isBlank()) null else PairingConfigParser.origin(url) ?: "invalid:$url"
 
     // OrbitAmbientCallbacks
     override fun onGrantMicRequested() = requestMicrophonePermissionExplicitly()

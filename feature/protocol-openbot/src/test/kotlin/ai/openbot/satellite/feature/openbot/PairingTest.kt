@@ -207,6 +207,99 @@ class PairingTest {
     }
 
     @Test
+    fun configThatExpiresWhileUnderReviewCannotCommit() {
+        val reviewed = (parse(json(extra = ""","expiresAt":"2027-01-01T00:01:00Z"""")) as PairingResult.Valid).config
+        assertFalse(reviewed.isExpired(now))
+
+        val vault = InMemorySecretVault()
+        val settings = PairingStore.commit(
+            reviewed,
+            PairingProbeResult.CONNECTED,
+            "candidate-token",
+            "",
+            vault,
+            now = Instant.parse("2027-01-01T00:02:00Z")
+        )
+
+        assertNull(settings)
+        assertTrue(vault.allKnownValues().isEmpty())
+    }
+
+    @Test
+    fun rejectedSameTokenFromAnotherGatewayDoesNotForgetWorkingCredentials() {
+        val vault = InMemorySecretVault(
+            mapOf(
+                SecretKeys.GATEWAY_TOKEN to "shared-token",
+                SecretKeys.OPENAI_API_KEY to "shared-token"
+            )
+        )
+
+        PairingStore.forgetRejectedGatewayToken(
+            "shared-token", "wss://candidate.example/ws", "wss://working.example/ws", vault
+        )
+
+        assertEquals("shared-token", vault.getSecret(SecretKeys.GATEWAY_TOKEN))
+        assertEquals("shared-token", vault.getSecret(SecretKeys.OPENAI_API_KEY))
+    }
+
+    @Test
+    fun rejectedSameTokenFromSameGatewayRemovesGatewayAndLegacyCopies() {
+        val vault = InMemorySecretVault(
+            mapOf(
+                SecretKeys.GATEWAY_TOKEN to "shared-token",
+                SecretKeys.OPENAI_API_KEY to "shared-token"
+            )
+        )
+
+        PairingStore.forgetRejectedGatewayToken(
+            "shared-token", "wss://gw.example/new-path", "wss://gw.example/old-path", vault
+        )
+
+        assertNull(vault.getSecret(SecretKeys.GATEWAY_TOKEN))
+        assertNull(vault.getSecret(SecretKeys.OPENAI_API_KEY))
+    }
+
+    @Test
+    fun addingAnApiOriginToPreviouslyBlankSettingsClearsUnboundKeys() {
+        val vault = InMemorySecretVault(
+            mapOf(
+                SecretKeys.OPENAI_API_KEY to "openai-key",
+                SecretKeys.STT_API_KEY to "stt-key",
+                SecretKeys.LLM_API_KEY to "llm-key",
+                SecretKeys.TTS_API_KEY to "tts-key"
+            )
+        )
+
+        assertTrue(PairingStore.commit(config, PairingProbeResult.CONNECTED, "gateway-token", "", vault) != null)
+
+        listOf(
+            SecretKeys.OPENAI_API_KEY,
+            SecretKeys.STT_API_KEY,
+            SecretKeys.LLM_API_KEY,
+            SecretKeys.TTS_API_KEY
+        ).forEach { assertNull(it, vault.getSecret(it)) }
+    }
+
+    @Test
+    fun editingAStageOriginClearsOnlyItsKeyAndTheSharedFallback() {
+        val vault = InMemorySecretVault(
+            mapOf(
+                SecretKeys.OPENAI_API_KEY to "shared-key",
+                SecretKeys.STT_API_KEY to "stt-key",
+                SecretKeys.LLM_API_KEY to "llm-key",
+                SecretKeys.TTS_API_KEY to "tts-key"
+            )
+        )
+
+        PairingStore.forgetApiCredentialsForEndpoint(HubSettingKeys.STT_BASE_URL_OVERRIDE, vault)
+
+        assertNull(vault.getSecret(SecretKeys.OPENAI_API_KEY))
+        assertNull(vault.getSecret(SecretKeys.STT_API_KEY))
+        assertEquals("llm-key", vault.getSecret(SecretKeys.LLM_API_KEY))
+        assertEquals("tts-key", vault.getSecret(SecretKeys.TTS_API_KEY))
+    }
+
+    @Test
     fun forgettingGatewayTokenAlsoRemovesLegacyCopiesButKeepsIndependentKeys() {
         val vault = InMemorySecretVault(
             mapOf(

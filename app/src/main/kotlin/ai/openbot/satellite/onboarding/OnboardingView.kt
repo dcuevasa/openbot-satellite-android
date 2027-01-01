@@ -207,12 +207,7 @@ class OnboardingView(
         val hadScanner = scanner != null
         stopScanner()
         if (hadScanner && pairPage == PairPage.SCAN) pairPage = PairPage.CHOOSE
-        if (step == OnboardingStep.PAIR && pairPage == PairPage.REVIEW && tokenField != null) {
-            if (tokenField?.hasFocus() == true && activity.currentFocus === tokenField) return
-            if (discardToken("The token was cleared when the app lost focus. Enter it again.")) render()
-            return
-        }
-        if (hadScanner) render()
+        if (discardToken("The token was cleared when the app lost focus. Enter it again.") || hadScanner) render()
     }
 
     /** The activity left the screen: drop the typed token and any unverified candidate. */
@@ -426,7 +421,7 @@ class OnboardingView(
     private fun scan() {
         title("Scan the setup QR")
         say("The camera is used only on this screen, to read the code on-device.")
-        val view = QrScannerView(activity) { onQrText(it) }
+        val view = QrScannerView(activity) { onQrText(it) }.apply { tag = "qr_scanner" }
         scanner = view
         body.addView(view, LinearLayout.LayoutParams(MATCH_PARENT, dp(220)))
         view.start { fail("The camera couldn't start. Import or paste a config instead.") }
@@ -547,6 +542,7 @@ class OnboardingView(
 
     /** The candidate stays in memory until the Gateway accepts it. */
     private fun testThenSave(current: PairingConfig, token: String) {
+        val previousGatewayUrl = host.savedPairing()?.gatewayUrl
         pendingError = null
         step = OnboardingStep.TEST
         testMessage = "Connecting\u2026"
@@ -567,6 +563,10 @@ class OnboardingView(
                     fail(error.message)
                     return@launch
                 }
+                if (current.isExpired()) {
+                    expired()
+                    return@launch
+                }
                 val result = withContext(Dispatchers.IO) {
                     PairingProbe.probe(httpClient, current.gatewayUrl, candidate ?: return@withContext PairingProbeResult.UNREACHABLE)
                 }
@@ -576,6 +576,14 @@ class OnboardingView(
                     return@launch
                 }
                 if (result != PairingProbeResult.CONNECTED) {
+                    if (result == PairingProbeResult.TOKEN_REJECTED) {
+                        PairingStore.forgetRejectedGatewayToken(
+                            candidate ?: return@launch,
+                            current.gatewayUrl,
+                            previousGatewayUrl,
+                            host.vault
+                        )
+                    }
                     rejected(result)
                     return@launch
                 }
@@ -671,14 +679,20 @@ class OnboardingView(
             return
         }
         status.text = "Connecting\u2026"
+        val previousGatewayUrl = host.savedPairing()?.gatewayUrl
         work?.cancel()
         work = scope.launch {
+            if (current?.isExpired() == true) {
+                status.text = PairingError.EXPIRED.message
+                return@launch
+            }
             val result = withContext(Dispatchers.IO) { PairingProbe.probe(httpClient, url, token) }
             if (current?.isExpired() == true) {
                 status.text = PairingError.EXPIRED.message
                 return@launch
             }
             if (result == PairingProbeResult.TOKEN_REJECTED) {
+                PairingStore.forgetRejectedGatewayToken(token, url, previousGatewayUrl, host.vault)
                 status.text = "The stored token was not accepted. Your saved pairing was left unchanged."
                 return@launch
             }

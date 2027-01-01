@@ -41,7 +41,10 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class OnboardingInstrumentedTest {
     @get:Rule
-    val microphone: GrantPermissionRule = GrantPermissionRule.grant(Manifest.permission.RECORD_AUDIO)
+    val permissions: GrantPermissionRule = GrantPermissionRule.grant(
+        Manifest.permission.RECORD_AUDIO,
+        Manifest.permission.CAMERA
+    )
 
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val vault = AndroidKeystoreSecretStore(context)
@@ -52,6 +55,9 @@ class OnboardingInstrumentedTest {
 
     @Volatile
     private var serverOnline = true
+
+    @Volatile
+    private var holdGatewayAuth = false
 
     @Before
     fun setUp() {
@@ -66,7 +72,7 @@ class OnboardingInstrumentedTest {
                 } else {
                     MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
                         override fun onMessage(webSocket: WebSocket, text: String) {
-                            webSocket.send("""{"type":"auth.ok"}""")
+                            if (!holdGatewayAuth) webSocket.send("""{"type":"auth.ok"}""")
                         }
 
                         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -160,6 +166,13 @@ class OnboardingInstrumentedTest {
             app.click("wake_Hey Jarvis")
             app.click("continue")
 
+            app.click("scan")
+            lateinit var scanner: QrScannerView
+            app.await("scanner opens") { it.findViewWithTag<View>("qr_scanner") != null }
+            app.wizard { scanner = it.findViewWithTag("qr_scanner") as QrScannerView }
+            app.wizard { it.onHostPause() }
+            assertEquals(Lifecycle.State.DESTROYED, scanner.lifecycle.currentState)
+
             app.wizard { it.onQrImage(qr("not a Reboot Assistant code")) }
             app.await("bad code is reported") { it.textOf("error").startsWith("This isn't a valid Reboot Assistant setup code") }
 
@@ -187,6 +200,13 @@ class OnboardingInstrumentedTest {
                 assertTrue(node.isPassword)
             }
 
+            app.wizard { it.onHostWindowFocusLost() }
+            app.await("window focus loss clears the token") {
+                it.findViewWithTag<EditText>("token") == null && it.findViewWithTag<View>("trust") != null
+            }
+            app.click("trust")
+            app.wizard { it.findViewWithTag<EditText>("token").setText("typed-secret") }
+
             // Leaving the app drops what was typed.
             app.moveToState(Lifecycle.State.CREATED)
             app.moveToState(Lifecycle.State.RESUMED)
@@ -207,6 +227,21 @@ class OnboardingInstrumentedTest {
                     it.textOf("error").startsWith("This bearer token was not accepted"))
             }
             assertNull(vault.getSecret(SecretKeys.GATEWAY_TOKEN))
+
+            // A probe that has not received auth.ok must be cancelled if the app loses focus.
+            holdGatewayAuth = true
+            val requestCount = server.requestCount
+            app.enterToken("paused-candidate")
+            app.await("candidate probe starts") {
+                server.requestCount > requestCount && it.step == OnboardingStep.TEST &&
+                    it.textOf("test_status").contains("Connecting")
+            }
+            app.wizard { it.onHostWindowFocusLost() }
+            app.await("focus loss cancels the candidate") {
+                it.step == OnboardingStep.PAIR && it.findViewWithTag<View>("trust") != null
+            }
+            assertNull(vault.getSecret(SecretKeys.GATEWAY_TOKEN))
+            holdGatewayAuth = false
 
             // Nobody answers: the candidate and proposed settings are discarded.
             serverOnline = false
